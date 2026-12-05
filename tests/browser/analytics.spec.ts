@@ -109,10 +109,52 @@ test('the private report renders only after the API authorizes the signed-in acc
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Analítica de English90' })).toBeVisible();
   await expect(page.getByRole('cell', { name: 'macalirvi_dm' })).toBeVisible();
+  await page.getByText('Crear enlace de promoción', { exact: true }).click();
+  const generator = page.locator('#promotion-link');
+  await generator.getByLabel('Fuente', { exact: true }).fill('TikTok');
+  await generator.getByLabel('Medio', { exact: true }).fill('paid_social');
+  await generator.getByLabel('Campaña', { exact: true }).fill('Lanzamiento');
+  await generator.getByLabel('Contenido', { exact: true }).fill('video_2');
+  await generator.getByRole('button', { name: 'Generar enlace' }).click();
+  await expect(generator.getByLabel('Enlace de promoción')).toHaveValue(
+    'https://english90-landing.imrtech.xyz/?utm_source=tiktok&utm_medium=paid_social&utm_campaign=lanzamiento&utm_content=video_2');
   const [download] = await Promise.all([
     page.waitForEvent('download'), page.getByRole('button', { name: 'Exportar campañas (CSV)' }).click(),
   ]);
   expect(download.suggestedFilename()).toBe('english90-campanas.csv');
+});
+
+test('a tagged Trainer promotion reaches the landing and checkout without enabling behavioral collection', async ({ context, page, baseURL }) => {
+  const attribution = {utm_source:'newsletter',utm_medium:'email',utm_campaign:'diciembre',utm_content:'edicion_1'};
+  let checkout: unknown;
+  let tracked = 0;
+  await context.route(/^https:\/\/(english90|english90-landing)\.imrtech\.xyz\//, async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/commerce') {
+      const action = url.searchParams.get('action');
+      if (action === 'checkout') {
+        checkout = route.request().postDataJSON().attribution;
+        await route.fulfill({ status: 503, json: { error: 'sales_disabled' } });
+      } else {
+        if (action === 'analytics-events') tracked++;
+        await route.fulfill({ json: { enabled: true, analyticsEnabled: false, environment: 'sandbox' } });
+      }
+      return;
+    }
+    const path = url.pathname === '/' && url.hostname === 'english90-landing.imrtech.xyz' ? '/landing.html' : url.pathname;
+    await route.fulfill({ response: await route.fetch({ url: new URL(path, baseURL!).href }) });
+  });
+  await page.goto('https://english90.imrtech.xyz/?' + new URLSearchParams(attribution));
+  await page.getByText('Explorar situaciones y más recursos', { exact: true }).click();
+  const link = page.getByRole('link', { name: 'Conocer el programa de 90 días' });
+  await link.click();
+  await expect(page).toHaveURL('https://english90-landing.imrtech.xyz/?' + new URLSearchParams(attribution));
+  await page.getByLabel('Tu correo electrónico', { exact: true }).fill('fixture@example.com');
+  await page.getByLabel('Acepto los').check();
+  await page.getByRole('button', { name: 'Quiero English90' }).click();
+  await page.getByRole('button', { name: 'Confirmar correo e ir a Mercado Pago' }).click();
+  await expect.poll(() => checkout).toEqual(attribution);
+  expect(tracked).toBe(0);
 });
 
 test('a queued event is discarded when the browser rotates its visitor identity', async ({ page, context }) => {

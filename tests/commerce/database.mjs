@@ -207,6 +207,18 @@ assert.equal(sandboxReport.commerce.approved_gross_clp,59990);
 assert.equal(sandboxReport.commerce.net_collected_clp,44990);
 assert.equal(sandboxReport.health.duplicates,2);
 assert.equal(sandboxReport.journey.length,1);
+const tiktok = {utm_source:'tiktok',utm_medium:'paid_social',utm_campaign:'english90_verano',utm_content:'video_1',utm_term:'ingles'};
+const tiktokView = {...view, event_id:randomUUID(), session_id:randomUUID(), page_view_id:randomUUID(),
+  occurred_at:new Date().toISOString(), first_touch:campaign, last_touch:tiktok};
+assert.deepEqual(await ingest([tiktokView,{...tiktokView,event_id:randomUUID(),event_name:'section_engaged',properties:{section:'hero'}}]),
+  {inserted:2,duplicates:0});
+const promotionReport = await report('sandbox');
+const instagramRow = promotionReport.promotions.find(row=>row.source==='instagram');
+const tiktokRow = promotionReport.promotions.find(row=>row.source==='tiktok');
+assert.deepEqual([instagramRow.visitors,instagramRow.sessions,instagramRow.approved,instagramRow.converted_visitors],[1,1,1,1]);
+assert.deepEqual([tiktokRow.visitors,tiktokRow.sessions,tiktokRow.engaged,tiktokRow.approved],[1,1,1,0]);
+assert.deepEqual((await report('sandbox',{medium:'paid_social',term:'ingles'})).promotions.map(row=>row.source),['tiktok']);
+assert.deepEqual((await report('sandbox',{source:'instagram'})).promotions.map(row=>row.converted_visitors),[1]);
 const prodReport = await report('production');
 assert.equal(prodReport.commerce.approved_online,0);
 assert.equal(prodReport.commerce.free_grants>0,true);

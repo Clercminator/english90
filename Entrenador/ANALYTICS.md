@@ -45,15 +45,17 @@ Unfiltered 7- and 30-day reports show a preceding period of equal duration when 
 | Learning progress | Daily practice, graded exercise/test performance, guided activity day and tool use. These are measured interactions and exercise scores. The PDF and offline learning have no program-completion signal. |
 | Pipeline health | Received events, latest receipt, mean delay and duplicate counts. Category-only invalid and failed ingestion logs are in Vercel. |
 
-The private report supports source, campaign, content, device, site, release, learning path and paid-audience filters. Individual journeys require an authorized admin and an existing internal pseudonymous visitor ID. Campaign exports contain aggregate counts and amounts. Paid audience depends on an observed visitor–order link.
+The private report supports source, medium, campaign, content, term, device, site, release, learning path and paid-audience filters. Individual journeys require an authorized admin and an existing internal pseudonymous visitor ID. Campaign exports contain aggregate counts and amounts. Paid audience depends on an observed visitor–order link.
+
+In Promociones, each measured session uses its latest observed campaign tag. A visitor can appear under two channels if they visit through both. Compare engagement, purchase intent, checkouts, verified purchases and gross revenue by campaign. Measured conversion divides distinct visitors with a verified purchase linked to that same session and campaign by distinct measured visitors. The approved-purchase total also includes tagged orders without a linked visit.
 
 ## Campaign links
 
-Build links with the landing URL and `utm_source`, `utm_medium`, `utm_campaign`, `utm_content` and optionally `utm_term`. Use lowercase slugs of up to 100 letters, digits, underscores, hyphens or dots. Use distinct `utm_content` values for each placement or influencer.
+Open **Crear enlace de promoción** in the private report and choose the sales landing or practice platform. Enter a source, medium and campaign. Add a distinct content tag for each placement or influencer, and a term when useful. For example, use `instagram` + `influencer`, `instagram` + `paid_social`, `tiktok` + `paid_social`, `whatsapp` + `referral`, or `newsletter` + `email`. The same campaign slug lets you compare these sources and media. Use slugs of up to 100 letters, digits, underscores, hyphens or dots.
 
 [Maca's launch link](https://english90-landing.imrtech.xyz/?utm_source=instagram&utm_medium=influencer&utm_campaign=english90_lanzamiento&utm_content=macalirvi_dm)
 
-The current tab retains campaign tags through same-site navigation. Checkout snapshots its last non-direct campaign into the existing order field. With consent, the same visitor can retain sticky first/last campaign values on that origin, and reporting can associate the two hosts through the shared visitor ID. A direct visit does not replace a known touch. Attribution can be incomplete after browser storage limits, private browsing, device changes, blocked cookies or initially different browser contexts. An influencer tag is an acquisition signal. No commission is calculated or paid.
+The current tab retains campaign tags through same-site navigation. Links between the public English90 sites carry the five campaign tags only, so a tagged Trainer visit can still credit a later checkout on the landing site. Checkout snapshots its last non-direct campaign into the existing order field. With consent, the same visitor can retain sticky first/last campaign values on that origin, and reporting can associate the two hosts through the shared visitor ID. A direct visit preserves a known touch. Attribution can be incomplete after browser storage limits, private browsing, device changes, blocked cookies or initially different browser contexts. Use tagged links for promotions. Untagged visits with no known campaign appear as **Sin etiqueta**. An influencer tag is an acquisition signal. No commission is calculated or paid.
 
 ## Privacy and access
 

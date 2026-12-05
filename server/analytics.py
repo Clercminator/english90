@@ -155,7 +155,7 @@ def dispatch_analytics(action, db, headers, raw, ip, problem, auth_user, rate):
         days = body.get('days', 30)
         visitor = body.get('visitor')
         filters = body.get('filters', {})
-        allowed = {'source', 'campaign', 'device', 'site', 'release', 'path', 'content', 'audience'}
+        allowed = {'source', 'medium', 'campaign', 'content', 'term', 'device', 'site', 'release', 'path', 'audience'}
         if (set(body) - {'days', 'visitor', 'filters'} or type(days) is not int or not 1 <= days <= 90
                 or not isinstance(filters, dict) or set(filters) - allowed or any(
                     not isinstance(value, str) or not re.fullmatch(r'[a-zA-Z0-9_.-]{1,100}', value)

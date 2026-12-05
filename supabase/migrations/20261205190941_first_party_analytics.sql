@@ -181,27 +181,62 @@ language sql stable set search_path='' as $$
      select e.last_touch from public.analytics_events e where e.environment=p_environment and e.visitor_id=v.visitor_id
        and e.last_touch<>'{}' order by e.occurred_at desc limit 1
    ) last_campaign on true
- ), qualified as materialized (
+ ), audience as materialized (
    select v.* from visitors v
-   where (not p_filters ? 'source' or v.last_touch->>'utm_source'=p_filters->>'source')
-     and (not p_filters ? 'campaign' or v.last_touch->>'utm_campaign'=p_filters->>'campaign')
-     and (not p_filters ? 'content' or v.last_touch->>'utm_content'=p_filters->>'content')
-     and (not p_filters ? 'device' or exists(select 1 from raw r where r.visitor_id=v.visitor_id and r.properties->>'device'=p_filters->>'device'))
+   where (not p_filters ? 'device' or exists(select 1 from raw r where r.visitor_id=v.visitor_id and r.properties->>'device'=p_filters->>'device'))
      and (not p_filters ? 'path' or exists(select 1 from raw r where r.visitor_id=v.visitor_id and r.properties->>'path'=p_filters->>'path'))
      and (not p_filters ? 'audience' or (exists(select 1 from order_facts o where o.visitor_id=v.visitor_id and o.approved_at is not null)
        = (p_filters->>'audience'='paid')))
- ), ev as materialized (
-    select r.* from raw r join qualified v using(visitor_id)
+ ), qualified as materialized (
+   select v.* from audience v
+   where (not p_filters ? 'source' or v.last_touch->>'utm_source'=p_filters->>'source')
+     and (not p_filters ? 'medium' or v.last_touch->>'utm_medium'=p_filters->>'medium')
+     and (not p_filters ? 'campaign' or v.last_touch->>'utm_campaign'=p_filters->>'campaign')
+     and (not p_filters ? 'content' or v.last_touch->>'utm_content'=p_filters->>'content')
+     and (not p_filters ? 'term' or v.last_touch->>'utm_term'=p_filters->>'term')
+ ), promotion_events as materialized (
+    select r.* from raw r join audience v using(visitor_id)
     where (not p_filters ? 'site' or r.source=p_filters->>'site')
       and (not p_filters ? 'release' or r.release_version=p_filters->>'release')
+ ), ev as materialized (
+    select r.* from promotion_events r join qualified v using(visitor_id)
  ), orders as materialized (
     select o.* from order_facts o cross join bounds b
     where o.created_at between b.since and b.until
       and (not p_filters ? 'source' or o.attribution->>'utm_source'=p_filters->>'source')
+      and (not p_filters ? 'medium' or o.attribution->>'utm_medium'=p_filters->>'medium')
       and (not p_filters ? 'campaign' or o.attribution->>'utm_campaign'=p_filters->>'campaign')
       and (not p_filters ? 'content' or o.attribution->>'utm_content'=p_filters->>'content')
+      and (not p_filters ? 'term' or o.attribution->>'utm_term'=p_filters->>'term')
       and (not p_filters ?| array['site','release','device','path','audience'] or exists(
-        select 1 from ev v where v.visitor_id=o.visitor_id))
+        select 1 from promotion_events v where v.visitor_id=o.visitor_id))
+ ), promotion_sessions as (
+    select visitor_id,session_id,
+      coalesce((array_agg(last_touch order by occurred_at desc,event_id)
+        filter(where event_name='page_viewed' and last_touch<>'{}'))[1],'{}') as touch,
+      bool_or(event_name in ('section_engaged','activity_completed')) as engaged,
+      bool_or(event_name in ('cta_clicked','purchase_form_started')) as intent
+    from promotion_events group by visitor_id,session_id
+    having bool_or(event_name='page_viewed')
+ ), promotion_traffic as (
+    select s.touch,count(distinct s.visitor_id) visitors,count(*) sessions,
+      count(distinct s.visitor_id) filter(where s.engaged) engaged,
+      count(distinct s.visitor_id) filter(where s.intent) intent,
+      count(distinct s.visitor_id) filter(where payment.converted) converted_visitors
+    from promotion_sessions s
+    left join lateral (select true converted from orders o where o.visitor_id=s.visitor_id and o.session_id=s.session_id
+      and o.attribution=s.touch and o.approved_at is not null and o.payment_method='mercadopago' limit 1) payment on true
+    where (not p_filters ? 'source' or s.touch->>'utm_source'=p_filters->>'source')
+      and (not p_filters ? 'medium' or s.touch->>'utm_medium'=p_filters->>'medium')
+      and (not p_filters ? 'campaign' or s.touch->>'utm_campaign'=p_filters->>'campaign')
+      and (not p_filters ? 'content' or s.touch->>'utm_content'=p_filters->>'content')
+      and (not p_filters ? 'term' or s.touch->>'utm_term'=p_filters->>'term')
+    group by s.touch
+ ), promotion_sales as (
+    select attribution touch,count(*) filter(where checkout_url is not null) checkouts,
+      count(*) filter(where approved_at is not null and payment_method='mercadopago') approved,
+      coalesce(sum(amount_clp) filter(where approved_at is not null and payment_method='mercadopago'),0) gross_clp
+    from orders group by attribution
  ), entries as (
     select visitor_id, session_id,min(occurred_at) entered from ev
     where source='landing' and route='landing' and event_name='page_viewed' group by 1,2
@@ -310,10 +345,18 @@ language sql stable set search_path='' as $$
       group by 1 order by sessions desc) t),
    'order_campaigns',(select coalesce(jsonb_agg(to_jsonb(t)), '[]') from (
       select attribution->>'utm_source' source,attribution->>'utm_medium' medium,attribution->>'utm_campaign' campaign,
-        attribution->>'utm_content' content,count(*) orders,count(*) filter(where approved_at is not null) approved,
+        attribution->>'utm_content' content,attribution->>'utm_term' term,count(*) orders,count(*) filter(where approved_at is not null) approved,
         coalesce(sum(amount_clp) filter(where approved_at is not null and payment_method='mercadopago'),0) gross_clp,
         count(*) filter(where status='refunded') refunded
-      from orders group by 1,2,3,4 order by orders desc limit 100) t),
+      from orders group by 1,2,3,4,5 order by orders desc limit 100) t),
+   'promotions',(select coalesce(jsonb_agg(to_jsonb(t) order by t.sessions desc,t.approved desc,t.source,t.medium,t.campaign,t.content,t.term), '[]') from (
+     select touch->>'utm_source' source,touch->>'utm_medium' medium,touch->>'utm_campaign' campaign,
+       touch->>'utm_content' content,touch->>'utm_term' term,
+       coalesce(a.visitors,0) visitors,coalesce(a.sessions,0) sessions,coalesce(a.engaged,0) engaged,
+       coalesce(a.intent,0) intent,coalesce(s.checkouts,0) checkouts,coalesce(s.approved,0) approved,
+       coalesce(a.converted_visitors,0) converted_visitors,coalesce(s.gross_clp,0) gross_clp
+     from promotion_traffic a full join promotion_sales s using(touch)
+     order by sessions desc,approved desc,source,medium,campaign,content,term limit 100) t),
    'acquisition',(select coalesce(jsonb_agg(to_jsonb(t)), '[]') from (
       select touch.model,touch.value->>'utm_source' source,touch.value->>'utm_medium' medium,touch.value->>'utm_campaign' campaign,
        touch.value->>'utm_content' content,count(*) visitors

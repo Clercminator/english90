@@ -1,8 +1,10 @@
+import { campaignKeys, promotionOrigins, readCampaign, withCampaign } from './promotion';
+
 type Cell = string | number | boolean | null;
 type Row = Record<string, Cell>;
 type Report = {
   environment: string; since: string; until: string; overview: Row; commerce: Row; funnel: Row; health: Row;
-  events: Row[]; acquisition: Row[]; order_campaigns: Row[]; retention: Row[]; study_time: Row;
+  events: Row[]; acquisition: Row[]; order_campaigns: Row[]; promotions?: Row[]; retention: Row[]; study_time: Row;
   abandonment: Row; last_landing_section: Row[]; previous: Row | null;
   journey: (Row & { properties: Record<string, Cell> })[]; journey_orders: Row[];
 };
@@ -39,9 +41,16 @@ const funnelLabels = {
 };
 const eventLabels = { source: 'Sitio', event_name: 'Evento', category: 'Categoría', events: 'Eventos', visitors: 'Visitantes', mean_score: 'Puntaje medio (%)' };
 const acquisitionLabels = { model: 'Modelo', source: 'Fuente', medium: 'Medio', campaign: 'Campaña', content: 'Contenido', visitors: 'Visitantes' };
-const orderLabels = { source: 'Fuente', medium: 'Medio', campaign: 'Campaña', content: 'Contenido', orders: 'Pedidos', approved: 'Aprobados', refunded: 'Reembolsados', gross_clp: 'Bruto (CLP)' };
+const orderLabels = { source: 'Fuente', medium: 'Medio', campaign: 'Campaña', content: 'Contenido', term: 'Término', orders: 'Pedidos', approved: 'Aprobados', refunded: 'Reembolsados', gross_clp: 'Bruto (CLP)' };
+const promotionLabels = {
+  source: 'Fuente', medium: 'Medio', campaign: 'Campaña', content: 'Contenido', term: 'Término',
+  visitors: 'Visitantes medidos', sessions: 'Sesiones', engaged: 'Con interacción', intent: 'Con intención',
+  checkouts: 'Checkouts', approved: 'Compras aprobadas', converted_visitors: 'Visitantes con compra vinculada',
+  rate: 'Conversión medida', gross_clp: 'Bruto (CLP)',
+};
 const retentionLabels = { horizon: 'Día', eligible: 'Visitantes elegibles', returned: 'Regresaron' };
-const optionalFilters = { source: 'Fuente UTM', campaign: 'Campaña', content: 'Contenido o influencer', release: 'Versión', path: 'Ruta de aprendizaje' };
+const optionalFilters = { source: 'Fuente UTM', medium: 'Medio UTM', campaign: 'Campaña', content: 'Contenido o influencer', term: 'Término', release: 'Versión', path: 'Ruta de aprendizaje' };
+const tagsLabels = { utm_source: 'Fuente', utm_medium: 'Medio', utm_campaign: 'Campaña', utm_content: 'Contenido', utm_term: 'Término' };
 
 function metrics(values: Row, labels: Record<string, string>): string {
   return `<dl>${Object.entries(labels).map(([key, label]) => `<dt>${label}</dt><dd>${display(values[key])}</dd>`).join('')}</dl>`;
@@ -64,7 +73,7 @@ function funnel(report: Report): string {
   }), { stage: 'Etapa', sessions: 'Sesiones', conversion: 'De etapa anterior', drop: 'Caída' });
 }
 
-function exportCsv(rows: Row[], columns: Record<string, string>): void {
+function exportCsv(rows: Row[], columns: Record<string, string>, filename = 'english90-campanas.csv'): void {
   const quote = (value: Cell) => {
     const raw = String(value ?? '');
     return '"' + (/^[=+\-@\t\r]/.test(raw) ? "'" : '') + raw.replaceAll('"', '""') + '"';
@@ -74,9 +83,46 @@ function exportCsv(rows: Row[], columns: Record<string, string>): void {
   const url = URL.createObjectURL(new Blob(['\uFEFF', body], { type: 'text/csv;charset=utf-8' }));
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'english90-campanas.csv';
+  link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function promotionRows(report: Report): Row[] {
+  return (report.promotions ?? []).map(row => ({ ...row, source: row.source ?? 'Sin etiqueta', rate: ratio(row.converted_visitors, row.visitors) }));
+}
+
+function bindPromotionBuilder(view: HTMLElement): void {
+  const form = view.querySelector<HTMLFormElement>('#promotion-link')!;
+  const output = view.querySelector<HTMLInputElement>('#promotion-url')!;
+  const status = form.querySelector<HTMLElement>('[role=status]')!;
+  const copy = form.querySelector<HTMLButtonElement>('[data-copy-promotion]')!;
+  form.oninput = () => { output.value = ''; copy.disabled = true; status.textContent = ''; };
+  form.onsubmit = event => {
+    event.preventDefault();
+    const params = new URLSearchParams();
+    const formData = new FormData(form);
+    for (const key of campaignKeys) params.set(key, String(formData.get(key) ?? ''));
+    const campaign = readCampaign(params);
+    if (!campaign.utm_source || !campaign.utm_medium || !campaign.utm_campaign ||
+        campaignKeys.some(key => params.get(key)?.trim() && !campaign[key])) {
+      status.textContent = 'Usa letras, números, puntos, guiones o guiones bajos. Ejemplo: instagram o lanzamiento_dic.';
+      return;
+    }
+    const site = formData.get('destination') === 'platform' ? promotionOrigins.platform : promotionOrigins.landing;
+    output.value = withCampaign(new URL(site), campaign).href;
+    copy.disabled = false;
+    status.textContent = 'Enlace listo.';
+  };
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(output.value);
+      status.textContent = 'Enlace copiado.';
+    } catch {
+      output.select();
+      status.textContent = 'Copia el enlace seleccionado.';
+    }
+  };
 }
 
 function renderResults(report: Report): string {
@@ -106,6 +152,9 @@ function renderResults(report: Report): string {
       form_without_submission: 'Sesiones con formulario sin envío tras 30 min', account_without_auth: 'Visitantes sin acceso confirmado tras 48 h',
       study_without_completion: 'Sesiones de estudio sin finalización tras 30 min', inactive_students: 'Visitantes con última actividad hace más de 7 días' })}
     <p>Se revisan cuando hay actividad posterior. Los pagos pendientes se muestran aparte.</p></section>
+    <section><h2>Promociones</h2>${table(promotionRows(report), promotionLabels)}
+    <p>Cada sesión se asigna a su última campaña observada. La conversión medida usa solo compras verificadas vinculadas al visitante, sesión y campaña. El total aprobado incluye también compras etiquetadas sin medición de visita.</p>
+    <button type="button" class="account-secondary" data-export-promotions ${report.promotions?.length ? '' : 'disabled'}>Exportar rendimiento (CSV)</button></section>
     <section><h2>Adquisición</h2>${table(report.acquisition, acquisitionLabels)}
     <h3>Campañas por pedido</h3>${table(report.order_campaigns, orderLabels)}
     <button type="button" class="account-secondary" data-export ${report.order_campaigns.length ? '' : 'disabled'}>Exportar campañas (CSV)</button></section>
@@ -136,7 +185,16 @@ export async function renderReport(
     return;
   }
   if (!initial.isConnected) return;
-  view.innerHTML = shell(`<div class="analytics-report"><h1>Analítica de English90</h1><form id="analytics-filters">
+  view.innerHTML = shell(`<div class="analytics-report"><h1>Analítica de English90</h1>
+    <details><summary>Crear enlace de promoción</summary><form id="promotion-link">
+      <fieldset><legend>Datos de la campaña</legend>
+      <label>Destino <select name="destination"><option value="landing">Landing de venta</option><option value="platform">Plataforma de práctica</option></select></label>
+      ${campaignKeys.map((key, index) => `<label>${tagsLabels[key]}<input name="${key}" maxlength="100" ${index < 3 ? 'required' : ''}></label>`).join('')}
+      <button type="submit" class="sales-cta">Generar enlace</button>
+      </fieldset><label>Enlace de promoción<input id="promotion-url" readonly></label>
+      <button type="button" data-copy-promotion class="account-secondary" disabled>Copiar enlace</button>
+      <p role="status"></p>
+    </form></details><form id="analytics-filters">
     <fieldset><legend>Filtros del informe</legend>
       <label>Período <select name="days"><option>7</option><option selected>30</option><option>60</option><option>90</option></select></label>
       ${Object.entries(optionalFilters).map(([key, label]) => `<label>${label}<input name="${key}" maxlength="100"></label>`).join('')}
@@ -147,11 +205,14 @@ export async function renderReport(
       <button type="submit" class="sales-cta">Aplicar</button>
     </fieldset></form><p role="status"></p><div id="analytics-results"></div></div>`);
   const form = view.querySelector<HTMLFormElement>('#analytics-filters')!;
-  const status = view.querySelector<HTMLElement>('[role=status]')!;
+  const status = form.nextElementSibling as HTMLElement;
   const results = view.querySelector<HTMLElement>('#analytics-results')!;
+  bindPromotionBuilder(view);
   const show = (data: Report) => {
     results.innerHTML = renderResults(data);
     results.querySelector<HTMLButtonElement>('[data-export]')!.onclick = () => exportCsv(data.order_campaigns, orderLabels);
+    results.querySelector<HTMLButtonElement>('[data-export-promotions]')!.onclick = () =>
+      exportCsv(promotionRows(data), promotionLabels, 'english90-promociones.csv');
   };
   show(first);
   form.onsubmit = async event => {

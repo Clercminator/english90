@@ -1,19 +1,18 @@
 import catalog from '../server/analytics_events.json';
 import './analytics.css';
+import { promotionOrigins, readCampaign, withCampaign, type Campaign } from './promotion';
 
 type EventName = keyof typeof catalog;
 type NumericProperty = 'percent' | 'seconds' | 'day' | 'score' | 'milliseconds';
 type Properties<N extends EventName> = Partial<{
   [K in keyof (typeof catalog)[N]]: K extends 'visible' | 'correct' | 'retry' ? boolean : K extends NumericProperty ? number : string;
 }>;
-type Campaign = Partial<Record<'utm_source' | 'utm_medium' | 'utm_campaign' | 'utm_content' | 'utm_term', string>>;
 type Touches = { first: Campaign; last: Campaign };
 type Source = 'landing' | 'platform';
 type Event = { id: string; name: EventName; at: string; session: string; page: string; source: Source;
   route: string; properties: Record<string, unknown>; attribution?: Touches };
 
 const actionUrl = '/api/commerce?action=';
-const keys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const;
 const campaignKey = 'english90-campaign-v1';
 const consentedCampaignKey = 'english90-consented-campaign-v1';
 const preferenceKey = 'e90_analytics_preference';
@@ -21,7 +20,7 @@ const visitorKey = 'e90_analytics_visitor';
 const sessionKey = 'e90_analytics_session';
 const sessionMs = 30 * 60 * 1000;
 const retentionSeconds = 90 * 86400;
-const productionHosts = ['english90-landing.imrtech.xyz', 'english90.imrtech.xyz'];
+const productionHosts = Object.values(promotionOrigins).map(origin => new URL(origin).hostname);
 const uuidPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const queue: Event[] = [];
 let queuedVisitor: string | undefined;
@@ -49,6 +48,7 @@ let currentSections = new Map<string, number>();
 let milestones = new Set<number>();
 let analyticsKey = '';
 let preferencesPending = false;
+let handoffStarted = false;
 
 const cookie = (key: string) => document.cookie.split('; ').find(part => part.startsWith(key + '='))?.slice(key.length + 1);
 function setCookie(key: string, value: string, age: number): void {
@@ -59,21 +59,12 @@ const allowed = () => enabled && cookie(preferenceKey) === 'yes' && navigator.gl
 
 declare global { interface Navigator { globalPrivacyControl?: boolean } }
 
-function campaign(url: URL): Campaign {
-  const result: Campaign = {};
-  for (const key of keys) {
-    const value = url.searchParams.get(key);
-    if (value && /^[a-z0-9_.-]{1,100}$/i.test(value)) result[key] = value.toLowerCase();
-  }
-  return result;
-}
-
 let acquisitionCache: Touches | undefined;
 let campaignRead = false;
 function rememberCampaign(): Touches | undefined {
   if (campaignRead) return acquisitionCache;
   campaignRead = true;
-  const current = campaign(new URL(location.href));
+  const current = readCampaign(new URLSearchParams(location.search));
   try {
     const stored = sessionStorage.getItem(campaignKey);
     if (stored) acquisitionCache = JSON.parse(stored) as Touches;
@@ -87,6 +78,24 @@ function rememberCampaign(): Touches | undefined {
 
 export function checkoutAttribution(): Campaign {
   return touchSnapshot()?.last ?? {};
+}
+
+function preserveCampaignOnLinks(): void {
+  if (handoffStarted || !Object.values(promotionOrigins).includes(location.origin)) return;
+  handoffStarted = true;
+  // A tagged promotion can follow an intentional navigation between the two public sites.
+  for (const eventName of ['click', 'auxclick', 'contextmenu']) {
+    document.addEventListener(eventName, event => {
+      const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
+      if (!link?.href || link.hasAttribute('download')) return;
+      const target = new URL(link.href);
+      if (target.origin === location.origin || !Object.values(promotionOrigins).includes(target.origin)) return;
+      if (target.pathname !== '/' && !(target.origin === promotionOrigins.landing && /^\/comprar\/?$/.test(target.pathname))) return;
+      if (Object.keys(readCampaign(target.searchParams)).length) return;
+      const tags = rememberCampaign()?.last;
+      if (tags) link.href = withCampaign(target, tags).href;
+    }, { capture: true });
+  }
 }
 
 function touchSnapshot(): Touches | undefined {
@@ -324,7 +333,8 @@ export function analyticsPage(nextRoute: string, routeKey = nextRoute): void {
   if (nextRoute === 'payment' && cookie(preferenceKey) !== 'yes') return;
   const nextSource: Source = location.hostname === productionHosts[0] || (!productionHosts.includes(location.hostname) && nextRoute === 'landing')
     ? 'landing' : 'platform';
-  if (nextRoute === 'landing') rememberCampaign();
+  rememberCampaign();
+  preserveCampaignOnLinks();
   if (!page || source !== nextSource || analyticsKey !== routeKey) {
     const changed = !!page;
     recordTime();
