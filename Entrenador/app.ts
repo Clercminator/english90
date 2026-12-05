@@ -9,13 +9,14 @@ import { independentAccuracy, prioritize, milestones, recordEvidence } from './l
 import { guideDays, guideDay, situations } from './guide';
 import { publicContent, practiceSentences, categories, publicVocabulary, sentenceQuestions, wordExamples, categoryProgress, publicResume, outcomes, conversationPrompt, challengeSentences } from './free';
 import { connectAdvertising } from './advertising';
+import { analyticsPage, track, trackOnce } from './analytics';
 import {
   STORAGE_KEY, LEGACY_KEY, localDate, vocabulary, cardKey, dueWords, schedule, emptyState, emptyAssessment,
   loadState, persist, touch, streak, parseRoute, matches, shuffle,
   translationQuestions, recallQuestions, questionCorrect, quizStreak, retryQuiz, newQuiz, answerQuiz, quizScore, finishQuiz, assessmentScore,
   modeLabel, importBackup, exportBackup, validateState,
 } from './core';
-import type { Direction, Difficulty, Mode, Section, State, Vocabulary, Assessment, Rating } from './core';
+import type { Direction, Difficulty, Mode, Section, State, Vocabulary, Assessment, Rating, Quiz } from './core';
 
 const data = { weeks: categories.map(c => ({ ...c, week: c.id })) };
 const words = vocabulary(publicVocabulary);
@@ -229,6 +230,7 @@ function renderDaily(): void {
     if (count) bind('startDaily', () => { void updateDaily(() => {
       if (!state.daily || !state.daily.items.length || state.daily.completedAt !== null) state.daily = createDaily(state, words);
       addDailyPractice(state, words);
+      track('study_session_started', { activity: 'daily' });
     }).then(() => document.getElementById('dailyReveal')?.focus()); });
     return;
   }
@@ -257,7 +259,12 @@ function renderDaily(): void {
       <div class="daily-overview-links">${link(`#/situations?week=${category}`, 'Escucha y repite', 'quiet-link')}${link(`#/ai?week=${category}&daily=1`, 'Practicar conversación con IA', 'quiet-link')}${!done ? link('#/home', 'Salir y continuar después', 'quiet-link') : ''}</div>
     </section>`;
     document.querySelectorAll<HTMLButtonElement>('[data-check-retry]').forEach(b => { b.onclick = () => { const i = Number(b.dataset.checkRetry); const input = document.querySelector<HTMLInputElement>(`[data-retry="${i}"]`)!; document.querySelector(`[data-retry-status="${i}"]`)!.textContent = questionCorrect(session.practice!.questions[i], input.value) ? 'Correcto. Vuelve a recordarla otro día.' : `Respuesta de referencia: ${session.practice!.questions[i].answer}`; }; });
-    if (session.completedAt === null) bind('completeDaily', () => { void updateDaily(() => { if (state.daily?.id === session.id) completeDaily(state); }).then(() => {
+    if (session.completedAt === null) bind('completeDaily', () => { void updateDaily(() => {
+      if (state.daily?.id === session.id && completeDaily(state)) {
+        track('study_session_completed', { activity: 'daily' });
+        track('activity_completed', { activity: 'daily' });
+      }
+    }).then(() => {
       savedStatus('Sesión completada. Tu progreso está guardado.');
       document.querySelector<HTMLElement>('.daily-recap .primary')?.focus();
     }); });
@@ -390,6 +397,7 @@ function renderCards(): void {
   for (const rating of ['forgotten', 'difficult', 'known'] as const) bind(rating, () => {
     if (!card || !revealed) return;
     state.cards[cardKey(card, direction)] = schedule(state.cards[cardKey(card, direction)], rating);
+    track('vocabulary_practiced', { rating });
     save(true); renderCards(); savedStatus('Repaso guardado.'); document.querySelector<HTMLElement>('#cardAnswer, #reveal, #extraPractice')?.focus();
   });
 }
@@ -478,9 +486,20 @@ function startQuiz(): void {
   const candidates = !mapped && difficulty === 'gentle' && (route.mode === 'completion' || route.mode === 'ordering') ? questions.filter(q => /-[12]$/.test(q.id)) : questions;
   const chosen = prioritize(shuffle(candidates), state).slice(0, difficulty === 'gentle' ? 5 : 10);
   state.quiz = { ...newQuiz(route.mode, route.week, route.day, chosen), direction, difficulty, ...(mapped ? { guideDay: mapped.day } : {}) };
+  track('study_session_started', { activity: route.mode });
+  if (mapped) track('lesson_started', { day: mapped.day });
   selectedTokens = []; save(); renderChallenge(); focusQuestion();
   $('quizArea').scrollIntoView({ block: 'nearest' });
 }
+function finishTrackedQuiz(quiz: Quiz): void {
+  if (quiz.finishedAt !== null) return;
+  finishQuiz(state, quiz);
+  if (!quiz.responses.some(response => !!response)) return;
+  const score = Math.round(100 * quizScore(quiz) / quiz.questions.length);
+  track('activity_completed', { activity: quiz.mode, score, difficulty: quiz.difficulty ?? 'standard', ...(quiz.guideDay ? { day: quiz.guideDay } : {}) });
+  track('study_session_completed', { activity: quiz.mode });
+}
+
 function renderQuestion(): void {
   $('quizArea').classList.remove('celebrate', 'review-arrived');
   stopAudio();
@@ -489,13 +508,14 @@ function renderQuestion(): void {
   const hard = q.difficulty === 'challenge';
   const listening = q.mode === 'listening';
   const translation = q.mode === 'translation' || q.mode === 'timed' || q.mode === 'recall';
-  if (q.deadline !== null && Date.now() >= q.deadline && q.finishedAt === null) { finishQuiz(state, q); save(); }
+  if (q.deadline !== null && Date.now() >= q.deadline && q.finishedAt === null) { finishTrackedQuiz(q); save(); }
   if (q.finishedAt !== null) {
     const score = quizScore(q); const missed = q.questions.length - score;
     $('quizArea').innerHTML = `<div class="result-card answer-result">${celebrationMark()}<div class="eyebrow">${storageSaved ? 'ACTIVIDAD COMPLETADA' : 'RESULTADO DE ESTA SESIÓN'}${q.retry ? ' · REPASO DE ERRORES' : ''}</div><h2 id="quizResult" tabindex="-1">${score} de ${q.questions.length}</h2><p>${translation ? 'Traducciones correctas.' : 'Respuestas correctas según el modelo del ejercicio.'} ${q.deadline ? 'Las preguntas sin contestar cuentan como cero.' : ''}${listening ? ` Escucha sin texto: ${score} aciertos. ${q.assisted?.length || 0} respuestas con apoyo escrito, sin puntuación.` : ''}</p><p>${missed ? `${missed} ${missed === 1 ? 'respuesta para reforzar' : 'respuestas para reforzar'}. Intenta recordarlas de nuevo antes de mirar la solución.` : '¡Ronda completa! Prueba otra situación o un ritmo más exigente.'}</p>${missed ? button('retryMistakes', `Repasar ${missed} ${missed === 1 ? 'error' : 'errores'}`) : ''}${q.deadline && missed ? '<p class="hint">El repaso inicia un nuevo reloj de 60 segundos.</p>' : ''}<p class="hint">Cada ronda guarda su propio resultado. El repaso no cambia la nota anterior.</p></div><details><summary>Ver respuestas y explicaciones</summary>${q.questions.map((item, i) => `<div class="review-item"><span class="review-label">${q.assisted?.includes(i) ? 'Con apoyo escrito' : questionCorrect(item, q.responses[i]) ? '✓ Recordada' : '↻ Por reforzar'}</span><p><strong>${e(item.prompt)}</strong></p><p>Tu respuesta: ${e(q.responses[i] || 'Sin responder')}</p><p>Respuesta de referencia: <strong>${e(item.answer)}</strong></p><p class="hint">${e(item.explanation)}</p></div>`).join('')}</details>`;
     if (missed) bind('retryMistakes', () => {
       const retry = retryQuiz(q); if (!retry) return;
       state.quiz = retry; selectedTokens = []; save(); if (q.missionId) renderRoutes(); else renderChallenge(); focusQuestion();
+      track('exercise_retry_started', { activity: q.mode });
     });
     return;
   }
@@ -522,7 +542,7 @@ function renderQuestion(): void {
   if (!answered) bind('skipQuestion', () => submitAnswer('', true));
   if (answered) bind('nextQuestion', () => {
     const last = q.index + 1 >= q.questions.length;
-    if (last) { finishQuiz(state, q); save(); }
+    if (last) { finishTrackedQuiz(q); save(); }
     else { q.index++; selectedTokens = []; save(); }
     renderQuestion();
     if (last) {
@@ -542,7 +562,13 @@ function renderTokens(): void {
 }
 function submitAnswer(value: string, skip = false): void {
   if ((!value.trim() && !skip) || !state.quiz) return;
-  const accepted = answerQuiz(state.quiz, value); if (accepted) save();
+  const accepted = answerQuiz(state.quiz, value);
+  if (accepted) {
+    const quiz = state.quiz;
+    track('exercise_attempted', { activity: quiz.mode, correct: !skip && !quiz.assisted?.includes(quiz.index) && questionCorrect(quiz.questions[quiz.index], value),
+      retry: !!quiz.retry });
+    save();
+  }
   renderQuestion();
   if (accepted && state.quiz.finishedAt === null) animateFeedback($('quizArea'), questionCorrect(state.quiz.questions[state.quiz.index], value));
   document.getElementById('nextQuestion')?.focus();
@@ -553,7 +579,7 @@ function updateTimer(): void {
   if (!q || q.deadline === null || q.finishedAt !== null) return;
   const remaining = Math.max(0, Math.ceil((q.deadline - Date.now()) / 1000));
   const el = document.getElementById('timer'); if (el) el.textContent = `${remaining} s`;
-  if (remaining === 0) { finishQuiz(state, q); save(); if (route.section === 'challenge' && route.mode === q.mode && route.week === q.week) renderQuestion(); savedStatus('Tiempo terminado. Resultado guardado.'); }
+  if (remaining === 0) { finishTrackedQuiz(q); save(); if (route.section === 'challenge' && route.mode === q.mode && route.week === q.week) renderQuestion(); savedStatus('Tiempo terminado. Resultado guardado.'); }
 }
 
 function assessmentStore(): { bucket: Record<string, Assessment>; key: string } {
@@ -582,7 +608,10 @@ function renderAssessments(): void {
   <div class="lesson-btns">${link(`#/ai?week=${route.week}`,'Practicar conversación con IA')}${link('#/progress','Ver historial')}</div><p class="hint">Estos tests sirven para practicar. No certifican un nivel de inglés ni sustituyen una evaluación oficial.</p>`);
   bindDifficulty('testDifficulty',renderAssessments);
   $('assessmentWeek').onchange = ev => go(`#/assessments?week=${(ev.target as HTMLSelectElement).value}`);
-  document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-index]').forEach(input => { input.oninput = () => { if (!submitted) { a.answers[Number(input.dataset.index)] = input.value; save(); } }; });
+  document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-index]').forEach(input => { input.oninput = () => { if (!submitted) {
+    trackOnce('assessment_started', {}, `assessment/${key}/${round}`);
+    a.answers[Number(input.dataset.index)] = input.value; save();
+  } }; });
   $('assessmentNotes').oninput = ev => { a.notes = (ev.target as HTMLTextAreaElement).value; save(); };
   if (submitted) {
     bind('retryAssessment', () => { bucket[key] = {...emptyAssessment(),...(key.includes(':') ? {questions:practiceTest(route.week,difficulty,round)} : {})}; save(); renderAssessments(); });
@@ -592,6 +621,9 @@ function renderAssessments(): void {
     ev.preventDefault(); if (a.submittedAt !== null) return; a.submittedAt = Date.now();
     recordEvidence(state,items,a.answers);
     state.history.push({id:`${prefix}${a.submittedAt}`,label:`Test · ${title} · ${difficultyLabels[difficulty]}`,kind:'assessment',at:a.submittedAt,score:assessmentScore(items,a.answers),total:4,selfScore:null,assessment:structuredClone(a)});
+    const score = Math.round(100 * assessmentScore(items, a.answers) / items.length);
+    track('assessment_completed', { score, difficulty });
+    track('activity_completed', { activity: 'assessment', score, difficulty });
     save(true); renderAssessments();
     const result = $('testResult');
     animateFeedback(result.closest<HTMLElement>('.answer-result')!, true);
@@ -689,6 +721,7 @@ function render(write = true): void {
     if (a.dataset.section === 'cards') a.href = `#/cards?week=${state.preferences.week}`;
   });
   const renderers = { home: renderHome, daily: renderDaily, plan: renderPlan, cards: renderCards, challenge: renderChallenge, assessments: renderAssessments, ai: renderAI, progress: renderProgress, guide: renderGuide, situations: renderSituations, routes: renderRoutes };
+  analyticsPage(route.section, `${route.section}/${route.day}/${route.week}/${route.mode}`);
   renderers[route.section]();
   suppressWrite = false;
   if (timer) clearInterval(timer);

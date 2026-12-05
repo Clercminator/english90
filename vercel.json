@@ -7,7 +7,7 @@
   "functions": {
     "api/commerce.py": {
       "maxDuration": 300,
-      "includeFiles": "server/*.py",
+      "includeFiles": "server/*.{py,json}",
       "excludeFiles": "{dist/**,Entrenador/**,tests/**,scripts/**,supabase/**,private/**,archive/**,release/**,tmp/**,node_modules/**}"
     }
   },

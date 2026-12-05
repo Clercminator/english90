@@ -8,5 +8,6 @@
 !api/*.py
 !server
 !server/*.py
+!server/analytics_events.json
 !requirements.txt
 !.python-version

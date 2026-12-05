@@ -216,14 +216,14 @@ def checkout_url(result):
     return value
 
 
-def checkout(db, body, ip):
+def checkout(db, body, ip, headers=None):
     enabled()
     buyer = email(body.get('email'))
     if os.environ.get('COMMERCE_ENV') == 'sandbox' and os.environ.get('SANDBOX_TEST_MODE') == 'true' and buyer != email(env('SANDBOX_BUYER_EMAIL')):
         raise Problem('sandbox_buyer_required',403)
     if body.get('consent') is not True:
         raise Problem('consent_required')
-    if set(body)-{'email','consent','key','token','attribution'}:
+    if set(body)-{'email','consent','key','token','attribution','analytics_session'}:
         raise Problem('unexpected_checkout_fields')
     key = uuid(body.get('key'))
     token = body.get('token','')
@@ -247,16 +247,31 @@ def checkout(db, body, ip):
         attribution = body.get('attribution',{})
         if not isinstance(attribution,dict):
             raise Problem('invalid_attribution')
-        attribution = {k:str(v)[:160] for k,v in attribution.items() if k in ('utm_source','utm_medium','utm_campaign','utm_content','utm_term')}
+        from server.analytics import analytics_mode, campaign, parse_uuid, visitor_cookie
+        attribution = campaign(attribution)
         order = {'id':str(uuid4()),'checkout_key':key,'status_token_hash':digest(token),'customer_email':buyer,
                  'product_id':SKU,'amount_clp':PRICE,'currency':'CLP','environment':env('COMMERCE_ENV'),
                  'guide_version':env('GUIDE_VERSION'),'master_path':env('MASTER_PDF_PATH'),
                  'master_sha256':env('MASTER_PDF_SHA256'),'attribution':attribution,'terms_version':TERMS}
+        if headers and analytics_mode(headers.get('origin')) == order['environment'] and body.get('analytics_session'):
+            visitor = visitor_cookie(headers)
+            if visitor:
+                try:
+                    order.update(analytics_visitor_id=visitor, analytics_session_id=parse_uuid(body['analytics_session']))
+                except ValueError:
+                    pass
         try:
             order = db.rest('orders','POST',order)[0]
         except Problem:
             # Concurrent insert: recover only the same buyer and bearer capability.
             rows = db.rest('orders',checkout_key='eq.'+key)
+            if not rows and 'analytics_visitor_id' in order:
+                # Optional analytics must not disable checkout if its schema is unavailable.
+                del order['analytics_visitor_id'], order['analytics_session_id']
+                try:
+                    rows = db.rest('orders','POST',order)
+                except Problem:
+                    rows = db.rest('orders',checkout_key='eq.'+key)
             if not rows or rows[0]['customer_email']!=buyer or not hmac.compare_digest(rows[0]['status_token_hash'],digest(token)):
                 raise
             order=rows[0]
@@ -338,9 +353,18 @@ def reconcile(db, order):
     revision=remote.get('version')
     if revision is None:
         revision=int(datetime.fromisoformat(remote['last_updated_date'].replace('Z','+00:00')).timestamp()*1000000)
-    return db.rpc('commerce_payment',p_order=order['id'],p_mp_id=order['mp_order_id'],p_revision=revision,
-                  p_event=f"{order['mp_order_id']}:{revision}:{remote.get('status')}:{remote.get('status_detail')}",
-                  p_status=state,p_provider_status=f"{remote.get('status')}/{remote.get('status_detail')}")
+    event = f"{order['mp_order_id']}:{revision}:{remote.get('status')}:{remote.get('status_detail')}"
+    result = db.rpc('commerce_payment',p_order=order['id'],p_mp_id=order['mp_order_id'],p_revision=revision,
+                    p_event=event,p_status=state,p_provider_status=f"{remote.get('status')}/{remote.get('status_detail')}")
+    if state == 'refunded' and os.environ.get('ANALYTICS_ENABLED') == 'true':
+        try:
+            payments = remote.get('transactions', {}).get('payments', [])
+            refund = sum((money(item['refunded_amount']) for item in payments if item.get('refunded_amount') is not None), Decimal(0))
+            if 0 < refund <= order['amount_clp'] and refund == refund.to_integral_value():
+                db.rpc('analytics_record_refund', p_order=order['id'], p_event=event, p_amount=int(refund))
+        except Problem:
+            print(json.dumps({'analytics': 'refund_amount_unavailable', 'environment': order['environment']}), flush=True)
+    return result
 
 
 def payment_webhook(db, headers, query, body):
@@ -494,7 +518,7 @@ def fulfillment(db, order_id):
                           next_attempt_at=retry_at.isoformat(),**extra)
 
 
-def customer(db, headers):
+def verified_user(db, headers):
     bearer=headers.get('authorization','')
     if not bearer.startswith('Bearer '):
         raise Problem('authentication_required',401)
@@ -504,6 +528,11 @@ def customer(db, headers):
         raise Problem('authentication_required',401) from None
     if not user.get('email_confirmed_at') or user.get('is_anonymous'):
         raise Problem('verified_email_required',403)
+    return user
+
+
+def customer(db, headers):
+    user = verified_user(db, headers)
     db.rpc('commerce_claim',p_user=user['id'])
     return user
 
@@ -590,12 +619,14 @@ def operate(db, headers, body):
 
 def dispatch(method, action, headers, query, raw, ip, db=None):
     if action=='config' and method=='GET':
+        from server.analytics import analytics_mode
         ready=True
         try:
             enabled()
         except Exception:
             ready=False
         return {'enabled':ready,'price':PRICE,'currency':'CLP','environment':os.environ.get('COMMERCE_ENV','sandbox'),
+                'analyticsEnabled':bool(analytics_mode('https://' + headers.get('host',''))),
                 'supabaseUrl':os.environ.get('SUPABASE_PROJECT_URL') or os.environ.get('SUPABASE_URL',''),'supabaseKey':public_auth_key()}
     db=db or Store()
     if action=='operations' and method in ('GET','POST'):
@@ -604,6 +635,9 @@ def dispatch(method, action, headers, query, raw, ip, db=None):
         raise Problem('method_not_allowed',405)
     if action=='email-webhook':
         return email_webhook(db,headers,raw)
+    if action in ('analytics-events', 'analytics-report', 'analytics-forget'):
+        from server.analytics import dispatch_analytics
+        return dispatch_analytics(action,db,headers,raw,ip,Problem,verified_user,rate)
     body=json.loads(raw or b'{}')
     if not isinstance(body,dict):
         raise Problem('invalid_input')
@@ -613,7 +647,7 @@ def dispatch(method, action, headers, query, raw, ip, db=None):
     if origin!=site():
         raise Problem('origin_not_allowed',403)
     if action=='checkout':
-        return checkout(db,body,ip)
+        return checkout(db,body,ip,headers)
     if action=='status':
         rate(db,ip,'status',60)
         order=db.order(body.get('order'))

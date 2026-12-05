@@ -1,0 +1,116 @@
+import { test, expect } from '@playwright/test';
+
+const campaign = {
+  utm_source: 'instagram', utm_medium: 'influencer',
+  utm_campaign: 'english90_lanzamiento', utm_content: 'macalirvi_dm',
+};
+const search = new URLSearchParams(campaign).toString();
+
+test('Maca campaign survives the landing header and reaches the existing checkout without analytics consent', async ({ page }) => {
+  const requests: { action: string | null; body: Record<string, unknown> }[] = [];
+  await page.route('**/api/commerce?*', async route => {
+    const action = new URL(route.request().url()).searchParams.get('action');
+    if (action === 'config') {
+      await route.fulfill({ json: { enabled: true, analyticsEnabled: true, environment: 'production' } });
+      return;
+    }
+    requests.push({ action, body: route.request().postDataJSON() });
+    await route.fulfill({ status: 503, json: { error: 'sales_disabled' } });
+  });
+  await page.goto('/landing.html?' + search);
+  await expect(page.getByRole('button', { name: 'Rechazar' })).toBeVisible();
+  await page.getByRole('button', { name: 'Rechazar' }).click();
+  await page.locator('header').getByRole('link', { name: 'English90 · Inicio' }).click();
+  await expect(page).toHaveURL(/\/comprar\/$/);
+  await page.getByLabel('Tu correo electrónico', { exact: true }).fill('fixture@example.com');
+  await page.getByLabel('Acepto los').check();
+  await page.getByRole('button', { name: 'Quiero English90' }).click();
+  await page.getByRole('button', { name: 'Confirmar correo e ir a Mercado Pago' }).click();
+  await expect(page.getByText('Las compras todavía no están habilitadas.')).toBeVisible();
+  expect(requests.map(request => request.action)).toEqual(['checkout']);
+  expect(requests[0].body.attribution).toEqual(campaign);
+  expect(requests[0].body).not.toHaveProperty('analytics_session');
+});
+
+test('opt-in shares visitor and session across both hosts and withdrawal stops capture', async ({ context, page, baseURL }) => {
+  const requests: { origin: string; action: string | null; body: string }[] = [];
+  const pattern = /^https:\/\/(english90|english90-landing)\.imrtech\.xyz\//;
+  await context.route(pattern, async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/commerce') {
+      const action = url.searchParams.get('action');
+      if (action === 'config') {
+        await route.fulfill({ json: { enabled: false, analyticsEnabled: true, environment: 'sandbox' } });
+        return;
+      }
+      requests.push({ origin: url.origin, action, body: route.request().postData() ?? '' });
+      await route.fulfill({ json: { inserted: 1 } });
+      return;
+    }
+    const path = url.pathname === '/' && url.hostname === 'english90-landing.imrtech.xyz' ? '/landing.html' : url.pathname;
+    const response = await route.fetch({ url: new URL(path, baseURL!).href });
+    await route.fulfill({ response });
+  });
+  await page.goto('https://english90-landing.imrtech.xyz/?' + search);
+  await page.getByRole('button', { name: 'Aceptar' }).click();
+  await expect.poll(() => requests.some(request => request.body.includes('macalirvi_dm'))).toBe(true);
+  const landing = requests.find(request => request.body.includes('macalirvi_dm'))!;
+  expect(landing.body).not.toContain('fixture@example.com');
+  const visitor = (await context.cookies('https://english90-landing.imrtech.xyz/')).find(cookie => cookie.name === 'e90_analytics_visitor')?.value;
+  expect(visitor).toMatch(/^[a-f0-9-]{36}$/);
+  await page.goto('https://english90.imrtech.xyz/#/daily');
+  await expect.poll(() => requests.some(request => request.origin === 'https://english90.imrtech.xyz' && request.body.includes('daily'))).toBe(true);
+  const trainer = requests.find(request => request.origin === 'https://english90.imrtech.xyz' && request.body.includes('daily'))!;
+  const trainerCookies = await context.cookies('https://english90.imrtech.xyz/');
+  expect(trainerCookies.find(cookie => cookie.name === 'e90_analytics_visitor')?.value).toBe(visitor);
+  expect(JSON.parse(trainer.body).events[0].session).toBe(JSON.parse(landing.body).events[0].session);
+  await page.goto('https://english90.imrtech.xyz/cookies/');
+  await page.getByRole('button', { name: 'Rechazar' }).click();
+  await expect.poll(() => requests.find(request => request.action === 'analytics-forget')?.body).toContain(visitor);
+  await page.goto('https://english90-landing.imrtech.xyz/');
+  await expect(page.getByRole('button', { name: 'Aceptar' })).toHaveCount(0);
+  const cookies = await context.cookies('https://english90-landing.imrtech.xyz/');
+  expect(cookies.find(cookie => cookie.name === 'e90_analytics_preference')?.value).toBe('no');
+  expect(cookies.some(cookie => cookie.name === 'e90_analytics_visitor')).toBe(false);
+});
+
+test('the private report renders only after the API authorizes the signed-in account', async ({ page }) => {
+  let authorized = false;
+  await page.addInitScript(() => {
+    localStorage.setItem('sb-fixture-auth-token', JSON.stringify({
+      access_token: 'fixture-admin-request', refresh_token: 'fixture-refresh',
+      expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'fixture' },
+    }));
+  });
+  await page.route('**/api/commerce?*', async route => {
+    const action = new URL(route.request().url()).searchParams.get('action');
+    if (action !== 'analytics-report') {
+      await route.fulfill({ json: { analyticsEnabled: false, supabaseUrl: 'https://fixture.supabase.co', supabaseKey: 'fixture' } });
+      return;
+    }
+    expect((await route.request().allHeaders()).authorization).toBe('Bearer fixture-admin-request');
+    if (!authorized) {
+      await route.fulfill({ status: 403, json: { error: 'forbidden' } });
+      return;
+    }
+    await route.fulfill({ json: {
+      environment: 'sandbox', since: '2026-11-15T00:00:00Z', until: '2026-12-05T00:00:00Z',
+      overview: { visitors: 1 }, commerce: { orders: 1, approved_online: 1, approved_gross_clp: 59990 },
+      funnel: {}, abandonment: {}, last_landing_section: [], events: [], acquisition: [], order_campaigns: [
+        { source: 'instagram', content: 'macalirvi_dm', orders: 1, approved: 1, gross_clp: 59990 },
+      ],
+      retention: [], study_time: {}, journey: [], journey_orders: [], health: {},
+    } });
+  });
+  await page.goto('/cuenta/?view=analytics');
+  await expect(page.getByRole('status')).toHaveText('El informe no está disponible para esta cuenta o entorno.');
+  await expect(page.getByText('Ingresos brutos aprobados')).toHaveCount(0);
+  authorized = true;
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Analítica de English90' })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'macalirvi_dm' })).toBeVisible();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'), page.getByRole('button', { name: 'Exportar campañas (CSV)' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe('english90-campanas.csv');
+});

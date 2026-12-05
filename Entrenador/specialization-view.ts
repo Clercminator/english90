@@ -5,6 +5,7 @@ import { missions, specializedRoutes, specialization, nextMission, specializatio
 import type { Commitment, Mission } from './specializations.ts';
 import { cardKey, schedule, newQuiz, localDate } from './core.ts';
 import type { State, Difficulty, Mode, Rating } from './core.ts';
+import { track, trackOnce } from './analytics';
 
 interface Context {
   state: State; save: () => boolean; status: (text: string) => void;
@@ -20,6 +21,8 @@ export function renderSpecializations(ctx: Context): void {
   if (['gentle','standard','challenge'].includes(requestedDifficulty || '') && state.preferences.difficulty !== requestedDifficulty) { state.preferences.difficulty = requestedDifficulty as Difficulty; save(); }
   const selected = missions.find(m => m.id === params.get('mission'));
   const route = selected?.route || params.get('route') || store.commitment?.primary;
+  const matchedRoute = specializedRoutes.find(option => option.id === route);
+  if (matchedRoute) trackOnce('learning_path_selected', { path: matchedRoute.id }, 'path/' + matchedRoute.id);
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const navLink = (hash:string,label:string,active=false) => `<a class="outline ${active?'is-current':''}" href="${hash}" ${active?'aria-current="location"':''}>${e(label)}</a>`;
   const navigation = `<nav class="lesson-btns route-navigation" aria-label="Rutas de especialización">${navLink('#/routes','Mi ruta',!selected&&!params.has('route')&&!params.has('all')&&!params.has('advances'))}${specializedRoutes.map(r=>navLink(`#/routes?route=${r.id}`,r.title,route===r.id&&!params.has('advances'))).join('')}${navLink('#/routes?all=1','Explorar todas',params.has('all'))}${navLink('#/routes?advances=1','Mis avances',params.has('advances'))}${navLink('#/daily','Práctica fundamental')}</nav>`;
@@ -56,6 +59,7 @@ export function renderSpecializations(ctx: Context): void {
       const begin = () => {
         state.quiz = { ...newQuiz(mode, m.week, (m.week - 1) * 7 + 1, questions), missionId: m.id, direction: 'es-en', difficulty, ...(mistakes ? { retry: true } : {}) };
         state.quiz.questions = questions;
+        track(mistakes ? 'exercise_retry_started' : 'study_session_started', { activity: mode });
         save(); redraw();
       };
       if (pending) { $('routeDiscard').hidden = false; $('routeConfirm').onclick = begin; $('routeCancel').onclick = () => {

@@ -1,5 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { readFile, readdir } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 
 const db = new PGlite();
@@ -172,5 +173,53 @@ assert.equal((await db.query("select delivery_status from manual_recipient_deliv
 await db.exec('set role authenticated');
 await assert.rejects(()=>db.query('select * from manual_recipient_delivery_status'),/permission denied/);
 await db.exec('reset role');
+const analyticsVisitor = '00000000-0000-4000-8000-000000000010';
+const otherVisitor = '00000000-0000-4000-8000-000000000011';
+const campaign = {utm_source:'instagram',utm_medium:'influencer',utm_campaign:'english90_lanzamiento',utm_content:'macalirvi_dm'};
+const view = {
+  environment: 'sandbox', event_id: randomUUID(), event_name: 'page_viewed', schema_version: 1,
+  occurred_at: new Date().toISOString(), visitor_id: analyticsVisitor, session_id: randomUUID(),
+  page_view_id: randomUUID(), user_id: null, source: 'landing', route: 'landing', release_version: 'fixture',
+  first_touch: campaign, last_touch: campaign, properties: {device:'mobile'},
+};
+await db.query("update orders set attribution=$2, analytics_visitor_id=$3, analytics_session_id=$4, checkout_url='fixture' where id=$1", [o,campaign,analyticsVisitor,view.session_id]);
+await db.query("update payment_events set provider_status='processed/accredited' where order_id=$1 and provider_event_id='event-2-paid'", [o]);
+await db.exec('set role service_role');
+const ingest = async events => (await db.query('select analytics_ingest($1::jsonb) as result',[JSON.stringify(events)])).rows[0].result;
+const report = async (environment, filters = {}, visitor = null) => (await db.query(
+  'select analytics_report($1,30,$2,$3) as report',[environment,filters,visitor])).rows[0].report;
+assert.deepEqual(await ingest([view,{...view,event_id:randomUUID()}]),{inserted:1,duplicates:1});
+assert.deepEqual(await ingest([view]),{inserted:0,duplicates:1});
+assert.deepEqual(await ingest([{...view,event_id:randomUUID(),visitor_id:otherVisitor,environment:'production'}]),{inserted:1,duplicates:0});
+const laterOrder = randomUUID();
+const inherited = await db.query(`insert into public.orders(id,checkout_key,status_token_hash,customer_email,product_id,amount_clp,currency,environment,
+  guide_version,master_path,master_sha256,terms_version,analytics_visitor_id,analytics_session_id)
+  values($1,$1,'hash','return@example.com','english90-premium',59990,'CLP','sandbox','fixture','fixture.pdf','hash','fixture',$2,$3)
+  returning attribution`,[laterOrder,analyticsVisitor,randomUUID()]);
+assert.deepEqual(inherited.rows[0].attribution,campaign);
+await db.query('select analytics_record_refund($1,$2,$3)',[o,'event-3-refunded',15000]);
+const sandboxReport = await report('sandbox',{campaign:'english90_lanzamiento'},analyticsVisitor);
+assert.equal(sandboxReport.overview.visitors,1);
+assert.equal(sandboxReport.funnel.entered,1);
+assert.equal(sandboxReport.order_campaigns[0].content,'macalirvi_dm');
+assert.equal(sandboxReport.commerce.approved_online,1);
+assert.equal(sandboxReport.commerce.approved_gross_clp,59990);
+assert.equal(sandboxReport.commerce.net_collected_clp,44990);
+assert.equal(sandboxReport.health.duplicates,2);
+assert.equal(sandboxReport.journey.length,1);
+const prodReport = await report('production');
+assert.equal(prodReport.commerce.approved_online,0);
+assert.equal(prodReport.commerce.free_grants>0,true);
+await db.query('select analytics_forget($1,$2)',['sandbox',analyticsVisitor]);
+assert.deepEqual(await ingest([view]),{inserted:0,duplicates:0});
+assert.equal((await report('sandbox')).overview.visitors,0);
+assert.equal((await report('sandbox')).commerce.approved_online,1);
+assert.equal((await report('production')).overview.visitors,1);
+for (const role of ['anon','authenticated']) {
+  await db.exec(`set role ${role}`);
+  await assert.rejects(()=>db.query('select * from public.analytics_events'),/permission denied/);
+  await assert.rejects(()=>db.query("select analytics_report('production',30,'{}',null)"),/permission denied/);
+}
+await db.exec('reset role');
 await db.close();
-console.log('PostgreSQL migration, RLS, ownership, payment idempotency/reversal, leases, email ordering and rate limits passed (PGlite; Auth/Storage schemas are fixtures).');
+console.log('PostgreSQL migration, RLS, ownership, payments, fulfillment and analytics passed (PGlite; Auth/Storage schemas are fixtures).');

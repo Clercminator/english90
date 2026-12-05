@@ -1,0 +1,1 @@
+import{n as e}from"./commerce-Cg5S30XP.js";import"./analytics-D1kUv094.js";var t=document.getElementById(`view`),n=location.pathname.includes(`cuenta`)?`account`:location.pathname.includes(`pago`)?`payment`:`landing`;e(t,n);
