@@ -109,7 +109,9 @@ function bindPromotionBuilder(view: HTMLElement): void {
       status.textContent = 'Usa letras, números, puntos, guiones o guiones bajos. Ejemplo: instagram o lanzamiento_dic.';
       return;
     }
-    const site = formData.get('destination') === 'platform' ? promotionOrigins.platform : promotionOrigins.landing;
+    const destination = formData.get('destination');
+    const site = destination === 'platform' ? promotionOrigins.platform :
+      destination === 'landing' ? promotionOrigins.landing : promotionOrigins.landing + '/comprar/';
     output.value = withCampaign(new URL(site), campaign).href;
     copy.disabled = false;
     status.textContent = 'Enlace listo.';
@@ -188,7 +190,7 @@ export async function renderReport(
   view.innerHTML = shell(`<div class="analytics-report"><h1>Analítica de English90</h1>
     <details><summary>Crear enlace de promoción</summary><form id="promotion-link">
       <fieldset><legend>Datos de la campaña</legend>
-      <label>Destino <select name="destination"><option value="landing">Landing de venta</option><option value="platform">Plataforma de práctica</option></select></label>
+      <label>Destino <select name="destination"><option value="purchase">Compra directa</option><option value="landing">Landing de venta</option><option value="platform">Plataforma de práctica</option></select></label>
       ${campaignKeys.map((key, index) => `<label>${tagsLabels[key]}<input name="${key}" maxlength="100" ${index < 3 ? 'required' : ''}></label>`).join('')}
       <button type="submit" class="sales-cta">Generar enlace</button>
       </fieldset><label>Enlace de promoción<input id="promotion-url" readonly></label>

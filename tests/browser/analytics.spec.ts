@@ -32,6 +32,38 @@ test('Maca campaign survives the landing header and reaches the existing checkou
   expect(requests[0].body).not.toHaveProperty('analytics_session');
 });
 
+test('promotion visits retain first touch and the last non-direct touch in one browser', async ({ page }) => {
+  const configurations: Array<[string, string, string, string]> = [
+    ['instagram', 'influencer', 'english90_lanzamiento', 'macalirvi_dm'],
+    ['instagram', 'influencer', 'english90_lanzamiento', 'macalirvi_story'],
+    ['instagram', 'influencer', 'english90_lanzamiento', 'influencer_2'],
+    ['instagram', 'organic_social', 'english90_lanzamiento', 'profile'],
+    ['tiktok', 'paid_social', 'english90_lanzamiento', 'video_1'],
+    ['whatsapp', 'referral', 'english90_lanzamiento', 'outreach'],
+    ['newsletter', 'email', 'english90_lanzamiento', 'edition_1'],
+  ];
+  const views: { id: string; session: string; attribution?: { first: typeof campaign; last: typeof campaign } }[] = [];
+  await page.route('**/api/commerce?*', async route => {
+    const action = new URL(route.request().url()).searchParams.get('action');
+    if (action === 'analytics-events') {
+      views.push(...route.request().postDataJSON().events.filter((event: { name: string }) => event.name === 'page_viewed'));
+      await route.fulfill({ json: { inserted: 1 } });
+    } else await route.fulfill({ json: { enabled: false, analyticsEnabled: true, environment: 'sandbox' } });
+  });
+  for (const [i, [source, medium, name, content]] of configurations.entries()) {
+    const tags = { utm_source: source, utm_medium: medium, utm_campaign: name, utm_content: content };
+    await page.goto((i % 2 === 0 ? '/comprar/' : '/landing.html') + '?' + new URLSearchParams(tags));
+    if (i === 0) await page.getByRole('button', { name: 'Aceptar' }).click();
+    await expect.poll(() => views.length).toBe(i + 1);
+    expect(views[i].attribution).toEqual({ first: campaign, last: tags });
+  }
+  await page.goto('/comprar/');
+  await expect.poll(() => views.length).toBe(8);
+  expect(views[7].attribution).toEqual(views[6].attribution);
+  expect(new Set(views.map(view => view.session)).size).toBe(1);
+  expect(new Set(views.map(view => view.id)).size).toBe(8);
+});
+
 test('opt-in shares visitor and session across both hosts and withdrawal stops capture', async ({ context, page, baseURL }) => {
   const requests: { origin: string; action: string | null; body: string }[] = [];
   const pattern = /^https:\/\/(english90|english90-landing)\.imrtech\.xyz\//;
@@ -115,6 +147,10 @@ test('the private report renders only after the API authorizes the signed-in acc
   await generator.getByLabel('Medio', { exact: true }).fill('paid_social');
   await generator.getByLabel('Campaña', { exact: true }).fill('Lanzamiento');
   await generator.getByLabel('Contenido', { exact: true }).fill('video_2');
+  await generator.getByRole('button', { name: 'Generar enlace' }).click();
+  await expect(generator.getByLabel('Enlace de promoción')).toHaveValue(
+    'https://english90-landing.imrtech.xyz/comprar/?utm_source=tiktok&utm_medium=paid_social&utm_campaign=lanzamiento&utm_content=video_2');
+  await generator.getByLabel('Destino').selectOption('landing');
   await generator.getByRole('button', { name: 'Generar enlace' }).click();
   await expect(generator.getByLabel('Enlace de promoción')).toHaveValue(
     'https://english90-landing.imrtech.xyz/?utm_source=tiktok&utm_medium=paid_social&utm_campaign=lanzamiento&utm_content=video_2');
