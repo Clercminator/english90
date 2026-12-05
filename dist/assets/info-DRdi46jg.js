@@ -1,1 +1,0 @@
-import{n as e}from"./analytics-D1kUv094.js";import{t}from"./advertising-D9nWaVcz.js";var n=t();document.body.dataset.article===`true`&&n.setPlacement(`article`),e({"/cookies/":`cookies`,"/privacidad/":`privacy`,"/contacto/":`contact`,"/terminos/":`terms`}[location.pathname]??(document.body.dataset.article===`true`?`article`:`info`));

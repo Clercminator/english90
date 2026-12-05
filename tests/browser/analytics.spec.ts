@@ -114,3 +114,29 @@ test('the private report renders only after the API authorizes the signed-in acc
   ]);
   expect(download.suggestedFilename()).toBe('english90-campanas.csv');
 });
+
+test('a queued event is discarded when the browser rotates its visitor identity', async ({ page, context }) => {
+  await page.clock.install();
+  const events: { name: string }[] = [];
+  await page.route('**/api/commerce?*', async route => {
+    const action = new URL(route.request().url()).searchParams.get('action');
+    if (action === 'analytics-events') {
+      events.push(...route.request().postDataJSON().events);
+      await route.fulfill({ json: { inserted: 1 } });
+      return;
+    }
+    await route.fulfill({ json: { enabled: false, analyticsEnabled: true, environment: 'sandbox' } });
+  });
+  await page.goto('/comprar/');
+  await page.getByRole('button', { name: 'Aceptar' }).click();
+  await page.clock.runFor(1600);
+  await expect.poll(() => events.some(event => event.name === 'page_viewed')).toBe(true);
+  await page.getByRole('link', { name: 'Quiero mi guía English90' }).click();
+  await context.addCookies([{ name: 'e90_analytics_visitor', value: '93999624-7933-4fc5-9adc-05be9b1db298',
+    domain: new URL(page.url()).hostname, path: '/' }]);
+  await page.clock.runFor(1700);
+  expect(events.some(event => event.name === 'cta_clicked')).toBe(false);
+  await page.getByRole('link', { name: 'Quiero mi guía English90' }).click();
+  await page.clock.runFor(1600);
+  await expect.poll(() => events.filter(event => event.name === 'cta_clicked')).toHaveLength(1);
+});

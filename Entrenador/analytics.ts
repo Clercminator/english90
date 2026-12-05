@@ -24,6 +24,7 @@ const retentionSeconds = 90 * 86400;
 const productionHosts = ['english90-landing.imrtech.xyz', 'english90.imrtech.xyz'];
 const uuidPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const queue: Event[] = [];
+let queuedVisitor: string | undefined;
 let oncePerPage = new Set<string>();
 let runtime: Promise<boolean> | undefined;
 let enabled = false;
@@ -129,6 +130,15 @@ export function track<N extends EventName>(name: N, properties: Properties<N> = 
   if (!allowed() || !page) return;
   const session = readSession(true);
   if (!session) return;
+  const visitor = cookie(visitorKey);
+  if (queuedVisitor !== visitor) {
+    // Another tab may have signed out or withdrawn consent since this page loaded.
+    queue.length = 0;
+    queuedVisitor = visitor;
+    pageSession = '';
+    announcedSession = '';
+    oncePerPage = new Set();
+  }
   if (pageSession !== session) {
     pageSession = session;
     page = crypto.randomUUID();
@@ -157,8 +167,12 @@ function schedule(delay: number): void {
 
 async function flush(keepalive = false): Promise<void> {
   if (sending || !allowed() || !queue.length) return;
-  const batch = queue.splice(0, 20);
   const visitor = cookie(visitorKey);
+  if (!visitor || visitor !== queuedVisitor) {
+    queue.length = 0;
+    return;
+  }
+  const batch = queue.splice(0, 20);
   sending = true;
   try {
     // Authentication is needed only for the account association event.
@@ -184,6 +198,7 @@ export function analyticsAuth(provider: () => Promise<string | undefined>): void
 
 export function endAnalyticsIdentity(): void {
   queue.length = 0;
+  queuedVisitor = undefined;
   setCookie(visitorKey, '', 0);
   setCookie(sessionKey, '', 0);
   pageSession = '';
