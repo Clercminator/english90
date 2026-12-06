@@ -51,6 +51,10 @@ const promotionLabels = {
 const retentionLabels = { horizon: 'Día', eligible: 'Visitantes elegibles', returned: 'Regresaron' };
 const optionalFilters = { source: 'Fuente UTM', medium: 'Medio UTM', campaign: 'Campaña', content: 'Contenido o influencer', term: 'Término', release: 'Versión', path: 'Ruta de aprendizaje' };
 const tagsLabels = { utm_source: 'Fuente', utm_medium: 'Medio', utm_campaign: 'Campaña', utm_content: 'Contenido', utm_term: 'Término' };
+const reportSections = {
+  overview: 'Resumen', acquisition: 'Adquisición', conversion: 'Conversión', behavior: 'Comportamiento',
+  learning: 'Aprendizaje', journeys: 'Recorridos', system: 'Sistema',
+};
 
 function metrics(values: Row, labels: Record<string, string>): string {
   return `<dl>${Object.entries(labels).map(([key, label]) => `<dt>${label}</dt><dd>${display(values[key])}</dd>`).join('')}</dl>`;
@@ -140,13 +144,18 @@ function renderResults(report: Report): string {
   const comparison = report.previous?.visitors ? `<h3>Período anterior</h3>${metrics(report.previous,
     { visitors: 'Visitantes', sessions: 'Sesiones', activated_visitors: 'Visitantes que completaron una actividad', approved_online: 'Compras en línea aprobadas' })}` : '';
   return `<p>Entorno: <strong>${html(report.environment)}</strong>. ${date.format(new Date(report.since))} a ${date.format(new Date(report.until))} · America/Santiago.</p>
-    <section><h2>Resumen</h2>${report.overview.visitors ? metrics(report.overview, overviewLabels) : '<p>Sin eventos de uso en el período.</p>'}
+    <section id="analytics-overview"><h2>Resumen</h2>${report.overview.visitors ? metrics(report.overview, overviewLabels) : '<p>Sin eventos de uso en el período.</p>'}
     ${metrics(report.commerce, commerceLabels)}
     <p>Aprobación por checkout: ${ratio(report.commerce.approved_online, report.commerce.checkout_created)}. Entrega confirmada por acceso otorgado: ${ratio(report.commerce.delivered, report.commerce.granted)}.</p>
     <p>El bruto incluye pagos acreditados. Un importe faltante o un pago en disputa deja el neto sin calcular.</p>${comparison}</section>
-    <section><h2>Landing</h2>${engagement.length ? table(sections, { section: 'Sección', viewed: 'Visitantes expuestos', engaged: 'Visitantes con interacción' }) : '<p>Sin medición de secciones.</p>'}${table(engagement, eventLabels)}
-    <h3>Última sección tras 30 minutos sin checkout asociado</h3>${table(report.last_landing_section, { section: 'Sección', sessions: 'Sesiones' })}</section>
-    <section><h2>Embudo secuencial</h2>${funnel(report)}
+    <section id="analytics-acquisition"><h2>Adquisición</h2><div data-promotion-builder></div>
+    <div><h3>Promociones</h3>${table(promotionRows(report), promotionLabels)}
+    <p>Cada sesión se asigna a su última campaña observada. La conversión medida usa solo compras verificadas vinculadas al visitante, sesión y campaña. El total aprobado incluye también compras etiquetadas sin medición de visita.</p>
+    <button type="button" class="account-secondary" data-export-promotions ${report.promotions?.length ? '' : 'disabled'}>Exportar rendimiento (CSV)</button></div>
+    <h3>Primer y último contacto</h3>${table(report.acquisition, acquisitionLabels)}
+    <h3>Campañas por pedido</h3>${table(report.order_campaigns, orderLabels)}
+    <button type="button" class="account-secondary" data-export ${report.order_campaigns.length ? '' : 'disabled'}>Exportar campañas (CSV)</button></section>
+    <section id="analytics-conversion"><h2>Conversión</h2><h3>Embudo secuencial</h3>${funnel(report)}
     <p>El embudo sigue una sesión y un pedido asociado. Los flujos que omiten una etapa aparecen en Resumen. Compras pendientes figuran aparte.</p>
     <p>Tiempo medio desde el pedido hasta el pago: ${display(report.funnel.payment_seconds)} s.</p>
     <h3>Interrupciones inferidas</h3>
@@ -154,22 +163,18 @@ function renderResults(report: Report): string {
       form_without_submission: 'Sesiones con formulario sin envío tras 30 min', account_without_auth: 'Visitantes sin acceso confirmado tras 48 h',
       study_without_completion: 'Sesiones de estudio sin finalización tras 30 min', inactive_students: 'Visitantes con última actividad hace más de 7 días' })}
     <p>Se revisan cuando hay actividad posterior. Los pagos pendientes se muestran aparte.</p></section>
-    <section><h2>Promociones</h2>${table(promotionRows(report), promotionLabels)}
-    <p>Cada sesión se asigna a su última campaña observada. La conversión medida usa solo compras verificadas vinculadas al visitante, sesión y campaña. El total aprobado incluye también compras etiquetadas sin medición de visita.</p>
-    <button type="button" class="account-secondary" data-export-promotions ${report.promotions?.length ? '' : 'disabled'}>Exportar rendimiento (CSV)</button></section>
-    <section><h2>Adquisición</h2>${table(report.acquisition, acquisitionLabels)}
-    <h3>Campañas por pedido</h3>${table(report.order_campaigns, orderLabels)}
-    <button type="button" class="account-secondary" data-export ${report.order_campaigns.length ? '' : 'disabled'}>Exportar campañas (CSV)</button></section>
-    <section><h2>Aprendizaje</h2>${metrics(report.study_time, { mean_seconds: 'Segundos activos medios por sesión', median_seconds: 'Mediana de segundos activos por sesión' })}${table(learning, { ...eventLabels, accuracy: 'Aciertos (%)', retries: 'Reintentos' })}</section>
-    <section><h2>Retención</h2><p>Retorno a una actividad completada en el día exacto del horizonte. Solo incluye días de observación completos.</p>
+    <section id="analytics-behavior"><h2>Comportamiento</h2><h3>Landing</h3>${engagement.length ? table(sections, { section: 'Sección', viewed: 'Visitantes expuestos', engaged: 'Visitantes con interacción' }) : '<p>Sin medición de secciones.</p>'}${table(engagement, eventLabels)}
+    <h3>Última sección tras 30 minutos sin checkout asociado</h3>${table(report.last_landing_section, { section: 'Sección', sessions: 'Sesiones' })}</section>
+    <section id="analytics-learning"><h2>Aprendizaje</h2>${metrics(report.study_time, { mean_seconds: 'Segundos activos medios por sesión', median_seconds: 'Mediana de segundos activos por sesión' })}${table(learning, { ...eventLabels, accuracy: 'Aciertos (%)', retries: 'Reintentos' })}
+    <h3>Retención</h3><p>Retorno a una actividad completada en el día exacto del horizonte. Solo incluye días de observación completos.</p>
     ${table(report.retention.map(row => ({ ...row, rate: ratio(row.returned, row.eligible) })), { ...retentionLabels, rate: 'Retención' })}</section>
-    <section><h2>Recorrido del visitante</h2>${table(report.journey.map(row => ({
+    <section id="analytics-journeys"><h2>Recorridos</h2><h3>Recorrido del visitante</h3>${table(report.journey.map(row => ({
       at: date.format(new Date(String(row.occurred_at))), source: row.source, route: row.route, event: row.event_name,
       detail: Object.entries(row.properties).map(([key, value]) => key + '=' + value).join(' · '),
     })), { at: 'Hora', source: 'Sitio', route: 'Ruta', event: 'Evento', detail: 'Detalle' })}
     ${table(report.journey_orders.map(row => ({ at: date.format(new Date(String(row.created_at))), status: row.status, method: row.payment_method })),
       { at: 'Pedido creado', status: 'Estado', method: 'Forma de pago' })}</section>
-    <section><h2>Salud de medición</h2>${metrics(health, { latest_event: 'Última recepción', events: 'Eventos guardados',
+    <section id="analytics-system"><h2>Sistema</h2><h3>Salud de medición</h3>${metrics(health, { latest_event: 'Última recepción', events: 'Eventos guardados',
       duplicates: 'Eventos duplicados descartados', average_delay_seconds: 'Demora media (segundos)' })}
     <p>Los errores de validación o recepción se registran por categoría en Vercel.</p></section>`;
 }
@@ -188,7 +193,9 @@ export async function renderReport(
   }
   if (!initial.isConnected) return;
   view.innerHTML = shell(`<div class="analytics-report"><h1>Analítica de English90</h1>
-    <details><summary>Crear enlace de promoción</summary><form id="promotion-link">
+    <nav aria-label="Secciones del informe" class="analytics-sections">${Object.entries(reportSections)
+      .map(([id,label]) => `<a href="#analytics-${id}">${label}</a>`).join('')}</nav>
+    <details id="analytics-builder"><summary>Crear enlace de promoción</summary><form id="promotion-link">
       <fieldset><legend>Datos de la campaña</legend>
       <label>Destino <select name="destination"><option value="purchase">Compra directa</option><option value="landing">Landing de venta</option><option value="platform">Plataforma de práctica</option></select></label>
       ${campaignKeys.map((key, index) => `<label>${tagsLabels[key]}<input name="${key}" maxlength="100" ${index < 3 ? 'required' : ''}></label>`).join('')}
@@ -209,9 +216,11 @@ export async function renderReport(
   const form = view.querySelector<HTMLFormElement>('#analytics-filters')!;
   const status = form.nextElementSibling as HTMLElement;
   const results = view.querySelector<HTMLElement>('#analytics-results')!;
+  const builder = view.querySelector<HTMLElement>('#analytics-builder')!;
   bindPromotionBuilder(view);
   const show = (data: Report) => {
     results.innerHTML = renderResults(data);
+    results.querySelector('[data-promotion-builder]')!.append(builder);
     results.querySelector<HTMLButtonElement>('[data-export]')!.onclick = () => exportCsv(data.order_campaigns, orderLabels);
     results.querySelector<HTMLButtonElement>('[data-export-promotions]')!.onclick = () =>
       exportCsv(promotionRows(data), promotionLabels, 'english90-promociones.csv');

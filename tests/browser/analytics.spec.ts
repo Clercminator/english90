@@ -140,6 +140,12 @@ test('the private report renders only after the API authorizes the signed-in acc
   authorized = true;
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Analítica de English90' })).toBeVisible();
+  const sections = page.getByRole('navigation', { name: 'Secciones del informe' });
+  await expect(sections.getByRole('link')).toHaveText([
+    'Resumen', 'Adquisición', 'Conversión', 'Comportamiento', 'Aprendizaje', 'Recorridos', 'Sistema',
+  ]);
+  await sections.getByRole('link', { name: 'Adquisición' }).click();
+  await expect(page).toHaveURL(/#analytics-acquisition$/);
   await expect(page.getByRole('cell', { name: 'macalirvi_dm' })).toBeVisible();
   await page.getByText('Crear enlace de promoción', { exact: true }).click();
   const generator = page.locator('#promotion-link');

@@ -19,7 +19,11 @@
   margin: 0;
   box-shadow: 0 .35rem 1.5rem #0003;
 }
-.analytics-report { display: grid; gap: 1rem; }
+.analytics-report { display: grid; min-width: 0; gap: 1rem; }
+.analytics-sections { display: flex; flex-wrap: wrap; gap: .35rem .9rem; }
+.analytics-sections a { display: inline-flex; align-items: center; min-height: 44px; }
+.analytics-report section { scroll-margin-top: 1rem; }
+.analytics-report #promotion-url { width: 100%; min-width: 0; }
 .analytics-report fieldset { display: flex; flex-wrap: wrap; align-items: end; gap: .55rem; }
 .analytics-report label { display: grid; gap: .25rem; }
 .analytics-report .analytics-table { overflow: auto; }

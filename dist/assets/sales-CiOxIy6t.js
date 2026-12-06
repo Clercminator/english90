@@ -1,1 +1,0 @@
-import{n as e}from"./commerce-BVO_3sMy.js";import"./analytics-lOvob0vg.js";var t=document.getElementById(`view`),n=location.pathname.includes(`cuenta`)?`account`:location.pathname.includes(`pago`)?`payment`:`landing`;e(t,n);
