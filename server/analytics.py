@@ -177,7 +177,9 @@ def dispatch_analytics(action, db, headers, raw, ip, problem, auth_user, rate):
         if visitor:
             visitor = parse_uuid(visitor)
         report = db.rpc('analytics_report', p_environment=mode, p_days=days, p_filters=filters, p_visitor=visitor)
-        return {**report, 'commerce_linking_enabled': commerce_analytics_enabled(mode)}
+        from server.admin_notifications import health
+        return {**report, 'commerce_linking_enabled': commerce_analytics_enabled(mode),
+                'notifications': health(db, mode)}
     if action == 'analytics-forget':
         if set(body) != {'visitor'}:
             raise problem('invalid_analytics')

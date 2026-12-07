@@ -247,7 +247,8 @@ async function account(view: HTMLElement, id: number): Promise<void> {
     }
     if (new URLSearchParams(location.search).get('view') === 'analytics') {
       const { renderReport } = await import('./analytics-report');
-      if (id === renderId) await renderReport(view, shell, body => api('analytics-report', body));
+      if (id === renderId) await renderReport(view, shell, body => api('analytics-report', body),
+        () => api('admin-notification-test', {}));
       return;
     }
     const data=await api<Account>('account',{}); if (id!==renderId) return;

@@ -19,14 +19,18 @@ const o='00000000-0000-4000-8000-000000000003';
 await db.query(`insert into auth.users(id,email,email_confirmed_at) values($1,'a@example.com',now()),($2,'b@example.com',now())`,[a,b]);
 await db.query(`insert into public.orders(id,checkout_key,status_token_hash,customer_email,product_id,amount_clp,currency,environment,guide_version,master_path,master_sha256,terms_version,mp_order_id)
  values($1,$1,'hash','a@example.com','english90-premium',59990,'CLP','sandbox','fixture','fixture.pdf','hash','fixture','ORDTST123')`,[o]);
-const payment = async (rev,status) => (await db.query(`select commerce_payment($1,'ORDTST123',$2,$3,$4,$4) as status`,[o,rev,`event-${rev}-${status}`,status])).rows[0].status;
+const payment = async (rev,status) => (await db.query(`select commerce_payment($1,'ORDTST123',$2,$3,$4,$5) as status`,
+  [o,rev,`event-${rev}-${status}`,status,status==='paid'?'processed/accredited':status])).rows[0].status;
+const notifications = async order => (await db.query('select kind from admin_notifications where order_id=$1 order by kind',[order])).rows.map(r=>r.kind);
 assert.equal(await payment(1,'pending'),'pending');
+assert.deepEqual(await notifications(o),[]);
 assert.equal((await db.query('select * from entitlements')).rows.length,0);
 assert.equal(await payment(2,'paid'),'paid');
 assert.equal(await payment(2,'paid'),'paid');
 assert.equal(await payment(1,'pending'),'paid');
 assert.equal((await db.query('select * from entitlements')).rows.length,1);
 assert.equal((await db.query('select * from guide_deliveries')).rows.length,1);
+assert.deepEqual(await notifications(o),['sale']);
 await db.exec('set role service_role');
 await assert.rejects(()=>db.query('select email from auth.users'),/permission denied/);
 await db.query('select commerce_claim($1)',[b]);
@@ -37,6 +41,7 @@ assert.equal((await db.query('select user_id from entitlements')).rows[0].user_i
 assert.equal((await db.query(`select * from commerce_lease($1,$2)`,[o,a])).rows.length,1);
 assert.equal((await db.query(`select * from commerce_lease($1,$2)`,[o,b])).rows.length,0);
 await db.exec("update guide_deliveries set email_id='failed-message',status='failed',lease_until=null,lease_id=null");
+assert.deepEqual(await notifications(o),['delivery_failure','sale']);
 assert.equal((await db.query(`select * from commerce_lease($1,$2)`,[o,b])).rows.length,0);
 await db.exec("update guide_deliveries set email_id=null,status='ready'");
 assert.equal((await db.query(`select * from commerce_lease($1,$2)`,[o,b])).rows.length,1);
@@ -49,6 +54,7 @@ await db.exec('reset role');
 assert.equal(await payment(3,'refunded'),'refunded');
 assert.equal(await payment(4,'paid'),'refunded');
 assert.equal((await db.query('select status from entitlements')).rows[0].status,'revoked');
+assert.deepEqual(await notifications(o),['delivery_failure','refund','sale']);
 await db.exec(`update guide_deliveries set email_id='mail',status='sent';
 insert into email_events(id,email_id,event_type,event_at) values('late','mail','email.sent',now()-interval '1 minute'),('delivered','mail','email.delivered',now());
 select commerce_email_events();`);
@@ -91,6 +97,7 @@ for (const [method,amount] of [['transfer',59990],['cash',59990],['free',0]]) {
   assert.equal(purchase.master_sha256,'a'.repeat(64));
   assert.equal((await db.query('select * from entitlements where source_order_id=$1',[row.order_id])).rows.length,1);
   assert.equal((await db.query('select status from guide_deliveries where order_id=$1',[row.order_id])).rows[0].status,'pending');
+  assert.deepEqual(await notifications(row.order_id), method==='free'?[]:['sale']);
   await assert.rejects(()=>db.query(`insert into manual_recipients(email,payment_method,environment)
     values($1,$2,'sandbox')`,[recipient,method]),/recipient_already_has_access/);
 }
@@ -232,6 +239,21 @@ for (const role of ['anon','authenticated']) {
   await assert.rejects(()=>db.query('select * from public.analytics_events'),/permission denied/);
   await assert.rejects(()=>db.query("select analytics_report('production',30,'{}',null)"),/permission denied/);
 }
+await db.exec('reset role');
+assert.equal(await payment(5,'disputed'),'disputed');
+assert.deepEqual(await notifications(o),['delivery_failure','dispute','refund','sale']);
+const testNotice=(await db.query("insert into admin_notifications(environment,kind) values('production','test') returning id")).rows[0].id;
+const leaseNotice=async (environment,since)=> (await db.query(
+  'select id from commerce_admin_lease($1,$2,$3,$4)',[environment,since,randomUUID(),testNotice])).rows;
+assert.deepEqual(await leaseNotice('sandbox','2020-01-01T00:00:00Z'),[]);
+assert.deepEqual(await leaseNotice('production','2099-01-01T00:00:00Z'),[]);
+assert.deepEqual(await leaseNotice('production','2020-01-01T00:00:00Z'),[]);
+await db.exec("update guide_deliveries d set next_attempt_at=now()+interval '1 day' from orders o where o.id=d.order_id and o.environment='production'");
+const acquired=await Promise.all(Array.from({length:2},()=>leaseNotice('production','2020-01-01T00:00:00Z')));
+assert.deepEqual(acquired.flat().map(row=>row.id),[testNotice]);
+await db.exec('set role authenticated');
+await assert.rejects(()=>db.query('select * from admin_notifications'),/permission denied/);
+await assert.rejects(()=>db.query("select commerce_admin_health('production',now())"),/permission denied/);
 await db.exec('reset role');
 await db.close();
 console.log('PostgreSQL migration, RLS, ownership, payments, fulfillment and analytics passed (PGlite; Auth/Storage schemas are fixtures).');

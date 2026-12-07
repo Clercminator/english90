@@ -1,5 +1,7 @@
 """Transactional email presentation; delivery and authentication stay in commerce.py."""
 from html import escape
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 
 def _button(label, url):
@@ -7,6 +9,48 @@ def _button(label, url):
 <td align="center" bgcolor="#6500ff" style="border-radius:10px;background-color:#6500ff;mso-padding-alt:16px 20px;">
 <a href="{escape(url, quote=True)}" style="display:block;padding:16px 20px;border:1px solid #6500ff;border-radius:10px;color:#ffffff;text-decoration:none;font-size:16px;line-height:24px;font-weight:bold;text-align:center;">{escape(label)}</a>
 </td></tr></table>'''
+
+
+def admin_notification_email(*, kind, confirmed_at, sandbox, dashboard, support_email,
+                             order_id, buyer, amount, currency, method, delivery, attribution, first, last):
+    labels = {
+        'sale': 'Nueva venta confirmada', 'refund': 'Reembolso verificado',
+        'dispute': 'Contracargo o disputa verificada', 'delivery_failure': 'Entrega de guía requiere revisión',
+        'test': 'PRUEBA · Notificación administrativa',
+    }
+    title = labels[kind]
+    stamp = datetime.fromisoformat(confirmed_at.replace('Z', '+00:00')).astimezone(ZoneInfo('America/Santiago'))
+    rows = [('Fecha del evento (Chile)', stamp.strftime('%d/%m/%Y %H:%M %z'))]
+    campaign_fields = {'utm_source': 'Fuente', 'utm_medium': 'Medio', 'utm_campaign': 'Campaña',
+                       'utm_content': 'Contenido', 'utm_term': 'Término'}
+    subject = ('[SANDBOX] ' if sandbox else '') + '[English90] ' + title
+    if order_id:
+        payment = {'mercadopago': 'Mercado Pago', 'transfer': 'Transferencia', 'cash': 'Efectivo', 'free': 'Cortesía'}
+        statuses = {'sale': 'Confirmado', 'refund': 'Reembolso verificado', 'dispute': 'En disputa',
+                    'delivery_failure': 'Confirmado o cortesía'}
+        deliveries = {'pending': 'Pendiente', 'processing': 'En preparación', 'ready': 'Lista para enviar',
+                      'queued': 'En cola', 'sent': 'Enviada', 'delivered': 'Entregada',
+                      'failed': 'Fallida', 'bounced': 'Rechazada por el correo de destino'}
+        paid = f"${amount:,} {currency}".replace(',', '.')
+        rows.extend([('Producto', 'English90 Premium'), ('Importe del pedido', paid), ('Correo de compra', buyer),
+                     ('Pedido', order_id), ('Medio de pago', payment[method]), ('Estado del pago', statuses[kind]),
+                     ('Estado de la guía al preparar el aviso', deliveries.get(delivery, 'Sin información'))])
+        for name, values in [('Pedido', attribution), ('Primer contacto', first), ('Último contacto no directo', last)]:
+            rows.extend((f'{name} · {label}', values[key]) for key, label in campaign_fields.items() if key in values)
+        if kind == 'sale':
+            subject += ' · ' + paid
+            sources = [attribution[k] for k in ('utm_source', 'utm_content') if k in attribution]
+            if sources:
+                subject += ' · ' + ' / '.join(sources)
+    description = 'Este correo verifica el canal de avisos. No corresponde a una compra ni genera una entrega.' if kind == 'test' else 'Consulta el panel para revisar el estado de la operación.'
+    if sandbox:
+        description = 'Entorno de prueba sin cobro real. ' + description
+    content = ''.join(f'<tr><th align="left" scope="row" style="padding:7px 8px 7px 0">{escape(label)}</th>'
+                      f'<td style="padding:7px 0;overflow-wrap:anywhere">{escape(value)}</td></tr>' for label, value in rows)
+    body = f'<h1 class="email-heading">{escape(title)}</h1><p>{escape(description)}</p><table width="100%">{content}</table>'
+    body += '<br>' + _button('Abrir panel de administración', dashboard)
+    text = '\n'.join([title, description, '', *(f'{label}: {value}' for label, value in rows), '', dashboard])
+    return {'subject': subject, 'html': _frame(title, description, body, dashboard, support_email), 'text': text}
 
 
 def _frame(title, preview, body, account_url, support_email):

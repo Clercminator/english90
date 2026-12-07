@@ -4,6 +4,10 @@ type Cell = string | number | boolean | null;
 type Row = Record<string, Cell>;
 type Report = {
   commerce_linking_enabled?: boolean;
+  notifications?: {
+    enabled: boolean; unavailable?: boolean; recipients?: string[]; pending?: number; failed?: number;
+    last_sent?: string | null; provider_status?: string | null;
+  };
   environment: string; since: string; until: string; overview: Row; commerce: Row; funnel: Row; health: Row;
   events: Row[]; acquisition: Row[]; order_campaigns: Row[]; promotions?: Row[]; retention: Row[]; study_time: Row;
   abandonment: Row; last_landing_section: Row[]; previous: Row | null;
@@ -101,6 +105,24 @@ function promotionRows(report: Report): Row[] {
   }));
 }
 
+function notificationHealth(notifications: Report['notifications']): string {
+  if (!notifications) return '';
+  if (!notifications.enabled) return '<h3>Avisos administrativos</h3><p>Desactivados en este sitio.</p>';
+  if (notifications.unavailable) return '<h3>Avisos administrativos</h3><p>Estado temporalmente no disponible.</p>';
+  const provider: Record<string, string> = {
+    accepted: 'Aceptado por Resend', 'email.sent': 'Enviado', 'email.delivered': 'Entregado',
+    'email.failed': 'Fallido', 'email.bounced': 'Rebotado', 'email.delivery_delayed': 'Demorado',
+  };
+  return `<h3>Avisos administrativos</h3>${metrics({
+    recipient: notifications.recipients?.join(', ') ?? null, pending: notifications.pending ?? null,
+    failed: notifications.failed ?? null, sent: notifications.last_sent ? date.format(new Date(notifications.last_sent)) : null,
+    provider: provider[notifications.provider_status ?? ''] ?? null,
+  }, { recipient: 'Destino de avisos activos', pending: 'Pendientes', failed: 'Requieren revisión',
+    sent: 'Último envío', provider: 'Estado del último envío' })}
+    <button type="button" class="account-secondary" data-admin-test>Enviar aviso de prueba</button>
+    <p role="status" data-admin-test-status></p>`;
+}
+
 function bindPromotionBuilder(view: HTMLElement): void {
   const form = view.querySelector<HTMLFormElement>('#promotion-link')!;
   const output = view.querySelector<HTMLInputElement>('#promotion-url')!;
@@ -182,12 +204,13 @@ function renderResults(report: Report): string {
       { at: 'Pedido creado', status: 'Estado', method: 'Forma de pago' })}</section>
     <section id="analytics-system"><h2>Sistema</h2><h3>Salud de medición</h3>${metrics(health, { latest_event: 'Última recepción', events: 'Eventos guardados',
       duplicates: 'Eventos duplicados descartados', average_delay_seconds: 'Demora media (segundos)' })}
-    <p>Los errores de validación o recepción se registran por categoría en Vercel.</p></section>`;
+    <p>Los errores de validación o recepción se registran por categoría en Vercel.</p>
+    ${notificationHealth(report.notifications)}</section>`;
 }
 
 export async function renderReport(
   view: HTMLElement, shell: (content: string) => string,
-  request: (parameters: object) => Promise<Report>,
+  request: (parameters: object) => Promise<Report>, testNotification: () => Promise<unknown>,
 ): Promise<void> {
   view.innerHTML = shell('<h1>Informe privado</h1><p role="status">Comprobando acceso…</p>');
   const initial = view.querySelector('[role=status]')!;
@@ -230,6 +253,18 @@ export async function renderReport(
     results.querySelector<HTMLButtonElement>('[data-export]')!.onclick = () => exportCsv(data.order_campaigns, orderLabels);
     results.querySelector<HTMLButtonElement>('[data-export-promotions]')!.onclick = () =>
       exportCsv(promotionRows(data), promotionLabels, 'english90-promociones.csv');
+    const test = results.querySelector<HTMLButtonElement>('[data-admin-test]');
+    if (test) test.onclick = async () => {
+      const result = results.querySelector<HTMLElement>('[data-admin-test-status]')!;
+      test.disabled = true;
+      try {
+        await testNotification();
+        result.textContent = 'Aviso de prueba en cola. Actualiza el informe para consultar su estado.';
+      } catch {
+        result.textContent = 'No se pudo solicitar otro aviso. El límite es una prueba por hora.';
+        test.disabled = false;
+      }
+    };
   };
   show(first);
   form.onsubmit = async event => {

@@ -616,6 +616,8 @@ def operate(db, headers, body):
         fulfillment(db,delivery['order_id'])
     db.rpc('commerce_email_events')
     db.rpc('commerce_archive_email_events')
+    from server.admin_notifications import process
+    process(db, env('COMMERCE_ENV'))
     return {'processed':len(deliveries),'updatesQueued':queued,**({'updateError':update_error} if update_error else {})}
 
 
@@ -640,6 +642,15 @@ def dispatch(method, action, headers, query, raw, ip, db=None):
     if action in ('analytics-events', 'analytics-report', 'analytics-forget'):
         from server.analytics import dispatch_analytics
         return dispatch_analytics(action,db,headers,raw,ip,Problem,verified_user,rate)
+    if action=='admin-notification-test':
+        from server.admin_notifications import send_test
+        from server.analytics import analytics_mode
+        mode = analytics_mode(headers.get('origin'))
+        if not mode or headers.get('origin') != site():
+            raise Problem('forbidden',403)
+        if headers.get('content-type', '').split(';', 1)[0].lower() != 'application/json':
+            raise Problem('invalid_input')
+        return send_test(db, headers, raw, mode)
     body=json.loads(raw or b'{}')
     if not isinstance(body,dict):
         raise Problem('invalid_input')
