@@ -49,6 +49,14 @@ def analytics_mode(origin):
     return None
 
 
+def commerce_analytics_enabled(mode):
+    return os.environ.get('ANALYTICS_ENABLED') == 'true' and (
+        mode == 'sandbox' or (
+            mode == 'production' and os.environ.get('ANALYTICS_COMMERCE_ENABLED') == 'true'
+        )
+    )
+
+
 def parse_uuid(value):
     if not isinstance(value, str) or len(value) != 36:
         raise ValueError()
@@ -168,7 +176,8 @@ def dispatch_analytics(action, db, headers, raw, ip, problem, auth_user, rate):
             raise problem('invalid_analytics')
         if visitor:
             visitor = parse_uuid(visitor)
-        return db.rpc('analytics_report', p_environment=mode, p_days=days, p_filters=filters, p_visitor=visitor)
+        report = db.rpc('analytics_report', p_environment=mode, p_days=days, p_filters=filters, p_visitor=visitor)
+        return {**report, 'commerce_linking_enabled': commerce_analytics_enabled(mode)}
     if action == 'analytics-forget':
         if set(body) != {'visitor'}:
             raise problem('invalid_analytics')

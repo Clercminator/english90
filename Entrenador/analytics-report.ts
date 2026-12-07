@@ -3,6 +3,7 @@ import { campaignKeys, promotionOrigins, readCampaign, withCampaign } from './pr
 type Cell = string | number | boolean | null;
 type Row = Record<string, Cell>;
 type Report = {
+  commerce_linking_enabled?: boolean;
   environment: string; since: string; until: string; overview: Row; commerce: Row; funnel: Row; health: Row;
   events: Row[]; acquisition: Row[]; order_campaigns: Row[]; promotions?: Row[]; retention: Row[]; study_time: Row;
   abandonment: Row; last_landing_section: Row[]; previous: Row | null;
@@ -70,7 +71,7 @@ function funnel(report: Report): string {
   const steps = Object.entries(funnelLabels);
   if (!report.funnel.entered) return '<p>Sin sesiones de landing con medición aceptada.</p>';
   return table(steps.map(([key, label], index) => {
-    const current = report.funnel[key];
+    const current = report.commerce_linking_enabled === false && index >= 5 ? null : report.funnel[key];
     const previous = index ? report.funnel[steps[index - 1][0]] : current;
     return { stage: label, sessions: current, conversion: ratio(current, previous),
       drop: typeof current === 'number' && typeof previous === 'number' ? previous - current : null };
@@ -93,7 +94,11 @@ function exportCsv(rows: Row[], columns: Record<string, string>, filename = 'eng
 }
 
 function promotionRows(report: Report): Row[] {
-  return (report.promotions ?? []).map(row => ({ ...row, source: row.source ?? 'Sin etiqueta', rate: ratio(row.converted_visitors, row.visitors) }));
+  return (report.promotions ?? []).map(row => ({
+    ...row, source: row.source ?? 'Sin etiqueta',
+    converted_visitors: report.commerce_linking_enabled === false ? null : row.converted_visitors,
+    rate: report.commerce_linking_enabled === false ? null : ratio(row.converted_visitors, row.visitors),
+  }));
 }
 
 function bindPromotionBuilder(view: HTMLElement): void {
@@ -144,8 +149,9 @@ function renderResults(report: Report): string {
   const comparison = report.previous?.visitors ? `<h3>Período anterior</h3>${metrics(report.previous,
     { visitors: 'Visitantes', sessions: 'Sesiones', activated_visitors: 'Visitantes que completaron una actividad', approved_online: 'Compras en línea aprobadas' })}` : '';
   return `<p>Entorno: <strong>${html(report.environment)}</strong>. ${date.format(new Date(report.since))} a ${date.format(new Date(report.until))} · America/Santiago.</p>
+    ${report.commerce_linking_enabled === false ? '<p>La medición de visitas está activa. La vinculación de visitas con compras está pendiente de validación. Los totales de pedidos y pagos siguen disponibles.</p>' : ''}
     <section id="analytics-overview"><h2>Resumen</h2>${report.overview.visitors ? metrics(report.overview, overviewLabels) : '<p>Sin eventos de uso en el período.</p>'}
-    ${metrics(report.commerce, commerceLabels)}
+    ${metrics(report.commerce_linking_enabled === false ? { ...report.commerce, approved_linked: null } : report.commerce, commerceLabels)}
     <p>Aprobación por checkout: ${ratio(report.commerce.approved_online, report.commerce.checkout_created)}. Entrega confirmada por acceso otorgado: ${ratio(report.commerce.delivered, report.commerce.granted)}.</p>
     <p>El bruto incluye pagos acreditados. Un importe faltante o un pago en disputa deja el neto sin calcular.</p>${comparison}</section>
     <section id="analytics-acquisition"><h2>Adquisición</h2><div data-promotion-builder></div>

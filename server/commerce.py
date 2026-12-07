@@ -247,13 +247,14 @@ def checkout(db, body, ip, headers=None):
         attribution = body.get('attribution',{})
         if not isinstance(attribution,dict):
             raise Problem('invalid_attribution')
-        from server.analytics import analytics_mode, campaign, parse_uuid, visitor_cookie
+        from server.analytics import analytics_mode, campaign, commerce_analytics_enabled, parse_uuid, visitor_cookie
         attribution = campaign(attribution)
         order = {'id':str(uuid4()),'checkout_key':key,'status_token_hash':digest(token),'customer_email':buyer,
                  'product_id':SKU,'amount_clp':PRICE,'currency':'CLP','environment':env('COMMERCE_ENV'),
                  'guide_version':env('GUIDE_VERSION'),'master_path':env('MASTER_PDF_PATH'),
                  'master_sha256':env('MASTER_PDF_SHA256'),'attribution':attribution,'terms_version':TERMS}
-        if headers and analytics_mode(headers.get('origin')) == order['environment'] and body.get('analytics_session'):
+        if (headers and body.get('analytics_session') and commerce_analytics_enabled(order['environment'])
+                and analytics_mode(headers.get('origin')) == order['environment']):
             visitor = visitor_cookie(headers)
             if visitor:
                 try:
@@ -356,7 +357,8 @@ def reconcile(db, order):
     event = f"{order['mp_order_id']}:{revision}:{remote.get('status')}:{remote.get('status_detail')}"
     result = db.rpc('commerce_payment',p_order=order['id'],p_mp_id=order['mp_order_id'],p_revision=revision,
                     p_event=event,p_status=state,p_provider_status=f"{remote.get('status')}/{remote.get('status_detail')}")
-    if state == 'refunded' and os.environ.get('ANALYTICS_ENABLED') == 'true':
+    from server.analytics import commerce_analytics_enabled
+    if state == 'refunded' and commerce_analytics_enabled(order['environment']):
         try:
             payments = remote.get('transactions', {}).get('payments', [])
             refund = sum((money(item['refunded_amount']) for item in payments if item.get('refunded_amount') is not None), Decimal(0))
